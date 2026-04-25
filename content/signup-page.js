@@ -1451,7 +1451,7 @@ function getLoginSubmitButton({ allowDisabled = false } = {}) {
 }
 
 function inspectLoginAuthState() {
-  const retryState = getLoginTimeoutErrorPageState();
+  const retryState = getLoginTimeoutErrorPageState() || getCurrentAuthRetryPageState('auth');
   const verificationTarget = getVerificationCodeTarget();
   const passwordInput = getLoginPasswordInput();
   const emailInput = getLoginEmailInput();
@@ -1994,7 +1994,7 @@ async function waitForVerificationSubmitOutcome(step, timeout) {
   while (Date.now() - start < resolvedTimeout) {
     throwIfStopped();
 
-    const retryFlow = step === 4 ? 'signup' : 'login';
+    const retryFlow = step === 4 ? 'signup' : 'auth';
     const retryState = getCurrentAuthRetryPageState(retryFlow);
     if (retryState?.userAlreadyExistsBlocked) {
       throw createSignupUserAlreadyExistsError();

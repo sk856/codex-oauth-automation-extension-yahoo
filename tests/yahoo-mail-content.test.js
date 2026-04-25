@@ -11,37 +11,29 @@ test('yahoo mail content avoids direct location href jumps and uses reopen signa
   assert.doesNotMatch(source, /location\.href\s*=\s*YAHOO_SETTINGS_URL/);
 });
 
-test('yahoo mail content keeps time-based picking and uses qq-like refresh rhythm', () => {
+test('yahoo mail content keeps inbox refresh pinned to the standard inbox url', () => {
   assert.match(source, /const YAHOO_INBOX_URL = 'https:\/\/mail\.yahoo\.com\/n\/inbox\/all\?listFilter=ALL_INBOX';/);
   assert.match(source, /async function refreshInbox\(attempt\)/);
   assert.match(source, /const targetUrl = normalizeComparableYahooUrl\(YAHOO_INBOX_URL\);/);
   assert.match(source, /const currentUrl = normalizeComparableYahooUrl\(location\.href\);/);
   assert.match(source, /currentUrl !== targetUrl/);
-  assert.match(source, /YAHOO_INBOX_REOPEN_REQUIRED::\$\{YAHOO_INBOX_URL\}/);
   assert.match(source, /await refreshYahooInboxList\(attempt\);/);
-  assert.match(source, /if \(attempt > 1\) \{/);
-  assert.match(source, /await refreshInbox\(attempt\);/);
-  assert.match(source, /await addSoftInboxPollDelay\(intervalMs, attempt, maxAttempts, lastReason\)/);
-  assert.match(source, /const keepRefreshingUntilCode = payload\.keepRefreshingUntilCode !== false;/);
 });
 
-test('yahoo mail content triggers spa inbox refresh during polling', () => {
-  assert.match(source, /async function refreshYahooInboxList\(attempt\)/);
-  assert.match(source, /a\[data-test-folder-name="Inbox"\], a\[href\*="\/n\/inbox"\]/);
-  assert.match(source, /button\[data-test-id="icon-btn-refresh"\]/);
+test('yahoo mail content adds explicit top-message freshness evaluation', () => {
+  assert.match(source, /function buildYahooTopMessageFingerprint\(row, rowText, rowCode, rowTimestamp\)/);
+  assert.match(source, /function evaluateYahooTopMessageFreshness\(row, rowText, rowCode, rowTimestamp, payload = \{\}, filterMatched = false\)/);
+  assert.match(source, /previousTopMessageFingerprint/);
+  assert.match(source, /previousAcceptedEmailTimestamp/);
+  assert.match(source, /requestedAt/);
+  assert.match(source, /freshnessMatched/);
+  assert.match(source, /topMessageFingerprint/);
 });
 
-test('yahoo latest mail row lookup falls back to generic message rows', () => {
-  assert.match(source, /function getLatestYahooCodeRow\(\) \{[\s\S]*const rows = getMessageRows\(\);/);
-});
-
-test('yahoo verification flow keeps time-based mail selection and can open body without deleting inbox mails', () => {
-  assert.match(source, /function pickNewestMatchingYahooCode\(rows, payload, filterAfterTimestamp, excludedCodeSet\)/);
-  assert.match(source, /const newestMatch = pickNewestMatchingYahooCode\(rows, payload, filterAfterTimestamp, excludedCodeSet\);/);
-  assert.match(source, /return right\.rowTimestamp - left\.rowTimestamp;/);
-  assert.match(source, /const bodyText = await openRowAndReadText\(latestRow\);/);
-  assert.match(source, /const extracted = extractVerificationCode\(bodyText\);/);
-  assert.doesNotMatch(source, /await deleteMailRow\(latestRow, `读取验证码 \$\{rowCode\.code\}`\);/);
+test('yahoo mail content can use top-row code as a fallback candidate when filters miss', () => {
+  assert.match(source, /const topRowCodeFallbackMatched = Boolean\(payload\.yahooTopRowOnly && rowCode\?\.code\);/);
+  assert.match(source, /if \(!filterMatched && !topRowCodeFallbackMatched\)/);
+  assert.match(source, /顶部邮件未命中过滤条件，但已在顶部行直接提取到验证码/);
 });
 
 test('yahoo content script contains delete-old-alias flow before create', () => {

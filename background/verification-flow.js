@@ -565,6 +565,8 @@
       let resendCycle = 0;
       let lastError = null;
       let lastResendAt = Number(pollOverrides.lastResendAt) || 0;
+      let lastObservedTopMessageFingerprint = String(pollOverrides.previousTopMessageFingerprint || state.lastYahooTopMessageFingerprint || '').trim();
+      const previousAcceptedEmailTimestamp = Math.max(0, Number(pollOverrides.previousAcceptedEmailTimestamp || state.lastEmailTimestamp || 0) || 0);
 
       await addLog(`步骤 ${step}：已进入 Yahoo 前台刷新取码分支 interval=${refreshIntervalMs}ms refreshesBeforeResend=${refreshesBeforeResend} maxPageRefreshes=${maxPageRefreshes} provider=${mail?.provider || 'unknown'}`, 'warn');
 
@@ -593,6 +595,10 @@
             keepRefreshingUntilCode: false,
             yahooTopRowOnly: true,
             filterAfterTimestamp: 0,
+            requestedAt: lastResendAt,
+            previousTopMessageFingerprint: lastObservedTopMessageFingerprint,
+            previousAcceptedEmailTimestamp,
+            yahooFreshnessSkewMs: Math.max(refreshIntervalMs * 2, 180000),
           });
           await addLog(`步骤 ${step}：准备检查 Yahoo 顶部邮件 cycle=${resendCycle} cycleRefresh=${refreshesThisCycle}/${refreshesBeforeResend} totalRefresh=${totalPageRefreshes}/${maxPageRefreshes} excludedCodes=${[...rejectedCodes].join(',') || '(none)'}`, 'info');
 
@@ -643,6 +649,10 @@
               continue;
             }
             throw resultError;
+          }
+
+          if (result?.topMessageFingerprint) {
+            lastObservedTopMessageFingerprint = String(result.topMessageFingerprint || '').trim() || lastObservedTopMessageFingerprint;
           }
 
           if (result?.code && !rejectedCodes.has(result.code)) {
@@ -1137,7 +1147,7 @@
         ? options.beforeSubmit
         : null;
       const ignorePersistedLastCode = Boolean(hotmailPollConfig?.ignorePersistedLastCode);
-      if (state[stateKey] && !ignorePersistedLastCode) {
+      if (state[stateKey] && !ignorePersistedLastCode && mail?.provider !== 'yahoo') {
         rejectedCodes.add(state[stateKey]);
       }
 
@@ -1272,6 +1282,9 @@
           await setState({
             lastEmailTimestamp: result.emailTimestamp,
             [stateKey]: result.code,
+            ...(mail?.provider === 'yahoo'
+              ? { lastYahooTopMessageFingerprint: result.topMessageFingerprint || null }
+              : {}),
           });
 
           await completeStepFromBackground(step, {
