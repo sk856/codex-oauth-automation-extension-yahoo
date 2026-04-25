@@ -17,6 +17,18 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === 'YAHOO_CHECK_TOP_MESSAGE') {
+    resetStopState();
+    handleCheckTopMessage(message.step, message.payload || {}).then(sendResponse).catch((err) => {
+      if (isStopError(err)) {
+        sendResponse({ stopped: true, error: err.message });
+        return;
+      }
+      sendResponse({ error: err.message });
+    });
+    return true;
+  }
+
   if (message.type === 'YAHOO_CREATE_TEMP_ALIAS') {
     resetStopState();
     handleCreateYahooTempAlias(message.payload || {}).then(sendResponse).catch((err) => {
@@ -575,6 +587,93 @@ async function refreshInbox(attempt) {
 
   await refreshYahooInboxList(attempt);
   await sleep(800);
+}
+
+async function handleCheckTopMessage(step, payload) {
+  await ensureOnYahooInbox();
+  await waitForAnySelector([
+    '[data-test-id="message-list"]',
+    'main',
+  ], 15000);
+  ensureYahooLoggedIn('检查 Yahoo 收件箱顶部邮件');
+
+  const excludedCodeSet = new Set((payload.excludeCodes || []).map((item) => String(item || '').trim()).filter(Boolean));
+  const filterAfterTimestamp = Number(payload.filterAfterTimestamp || 0) || 0;
+  log(`Yahoo：handleCheckTopMessage start step=${step} href=${location.href} filterAfterTimestamp=${filterAfterTimestamp} excludedCodes=${[...excludedCodeSet].join(',') || '(none)'}`, 'warn');
+
+  if (!isYahooInboxListVisible()) {
+    const returned = await returnToYahooInboxListFromMessageView();
+    if (!returned) {
+      throw new Error(`YAHOO_INBOX_REOPEN_REQUIRED::${YAHOO_INBOX_URL}`);
+    }
+  }
+
+  const rows = getMessageRows();
+  log(`Yahoo：顶部邮件检查时当前可见邮件行数量 rows=${rows.length}`, 'info');
+  const latestRow = getLatestYahooCodeRow() || findTopMessageRow(rows);
+  if (!latestRow) {
+    log('Yahoo：未找到最顶部邮件行，无法继续检查验证码。', 'warn');
+    return { ok: false, reason: '未找到最顶部邮件行' };
+  }
+
+  const latestRowText = normalizeText(
+    latestRow.innerText
+    || latestRow.textContent
+    || latestRow.getAttribute('aria-label')
+    || ''
+  );
+  const latestRowTimestamp = getRowTimestamp(latestRow);
+  log(`Yahoo：最顶部邮件摘要=${latestRowText.slice(0, 180) || '(empty)'} timestamp=${latestRowTimestamp || 0}`, 'warn');
+
+  if (!latestRowText || !rowMatchesFilters(latestRowText, payload)) {
+    log('Yahoo：最顶部邮件不是目标验证码邮件，继续等待下一次前台刷新。', 'warn');
+    return { ok: false, reason: '最顶部邮件不是目标验证码邮件' };
+  }
+
+  if (filterAfterTimestamp && latestRowTimestamp < filterAfterTimestamp) {
+    log(`Yahoo：最顶部邮件时间过旧 latest=${latestRowTimestamp} filterAfter=${filterAfterTimestamp}`, 'warn');
+    return { ok: false, reason: '最顶部邮件时间早于本轮验证码时间' };
+  }
+
+  let rowCode = getLatestLqxCodeFromRow(latestRow)
+    || getTopRowInlineCode(latestRow)
+    || extractSixDigitCodeFromLatestRow(latestRow);
+  let previewText = rowCode?.text || latestRowText;
+
+  if (!rowCode?.code) {
+    log('Yahoo：最顶部邮件已命中筛选条件，尝试点开正文提取验证码...', 'info');
+    const bodyText = await openRowAndReadText(latestRow);
+    log(`Yahoo：已打开最顶部邮件正文，正文前200字符=${String(bodyText || '').slice(0, 200)}`, 'info');
+    const extracted = extractVerificationCode(bodyText);
+    if (extracted) {
+      rowCode = { code: extracted, text: `${latestRowText} ${bodyText}` };
+      previewText = rowCode.text;
+    } else {
+      const returned = await returnToYahooInboxListFromMessageView();
+      if (!returned) {
+        throw new Error(`YAHOO_INBOX_REOPEN_REQUIRED::${YAHOO_INBOX_URL}`);
+      }
+      log('Yahoo：最顶部邮件正文中未提取到 6 位验证码，返回收件箱等待下一轮。', 'warn');
+      return { ok: false, reason: '最顶部邮件正文中未提取到6位验证码' };
+    }
+  }
+
+  if (excludedCodeSet.has(rowCode.code)) {
+    const returned = await returnToYahooInboxListFromMessageView();
+    if (!returned) {
+      throw new Error(`YAHOO_INBOX_REOPEN_REQUIRED::${YAHOO_INBOX_URL}`);
+    }
+    log(`Yahoo：最顶部邮件验证码 ${rowCode.code} 已在排除列表，继续等待更新邮件。`, 'warn');
+    return { ok: false, reason: `最顶部邮件验证码 ${rowCode.code} 已被排除` };
+  }
+
+  log(`Yahoo：最顶部邮件命中验证码 code=${rowCode.code} timestamp=${new Date(latestRowTimestamp || Date.now()).toISOString()} preview=${String(previewText || '').slice(0, 180)}`, 'warn');
+  return {
+    ok: true,
+    code: rowCode.code,
+    emailTimestamp: latestRowTimestamp || Date.now(),
+    preview: String(previewText || '').slice(0, 200),
+  };
 }
 
 async function handlePollEmail(step, payload) {

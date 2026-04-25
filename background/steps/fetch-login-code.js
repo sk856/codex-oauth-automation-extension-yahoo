@@ -2,10 +2,9 @@
   root.MultiPageBackgroundStep8 = factory();
 })(typeof self !== 'undefined' ? self : globalThis, function createBackgroundStep8Module() {
   const MAIL_2925_FILTER_LOOKBACK_MS = 10 * 60 * 1000;
-  const YAHOO_MAILBOX_REFRESH_INTERVAL_MS = 10 * 1000;
-  const YAHOO_MAILBOX_REFRESH_ROUNDS_BEFORE_RESEND = 6;
-  const YAHOO_MAILBOX_REFRESH_MAX_ATTEMPTS = YAHOO_MAILBOX_REFRESH_ROUNDS_BEFORE_RESEND + 1;
-  const YAHOO_MAILBOX_RESEND_INTERVAL_MS = YAHOO_MAILBOX_REFRESH_INTERVAL_MS * YAHOO_MAILBOX_REFRESH_ROUNDS_BEFORE_RESEND;
+  const YAHOO_VERIFICATION_REFRESH_INTERVAL_MS = 5 * 1000;
+  const YAHOO_VERIFICATION_RESEND_AFTER_REFRESHES = 3;
+  const YAHOO_VERIFICATION_MAX_PAGE_REFRESHES = 60;
 
   function createStep8Executor(deps = {}) {
     const {
@@ -186,7 +185,9 @@
         }
       }
 
-      const useYahooMailboxRefreshResendCycle = mail.provider === 'yahoo';
+      const useYahooForegroundRefreshFlow = mail.provider === 'yahoo';
+
+      await addLog(`步骤 8：DEBUG step8 executor build=YF-20260425-2308 provider=${mail.provider} useYahooForegroundRefreshFlow=${useYahooForegroundRefreshFlow} resendIntervalMs=${(mail.provider === HOTMAIL_PROVIDER || mail.provider === '2925') ? 0 : STANDARD_MAIL_VERIFICATION_RESEND_INTERVAL_MS}`, 'warn');
 
       await resolveVerificationStep(8, {
         ...state,
@@ -198,15 +199,13 @@
         getRemainingTimeMs: getStep8RemainingTimeResolver(state?.oauthUrl || ''),
         requestFreshCodeFirst: false,
         targetEmail: fixedTargetEmail,
-        lastResendAt: useYahooMailboxRefreshResendCycle ? stepStartedAt : 0,
-        intervalMs: useYahooMailboxRefreshResendCycle ? YAHOO_MAILBOX_REFRESH_INTERVAL_MS : undefined,
-        maxAttempts: useYahooMailboxRefreshResendCycle ? YAHOO_MAILBOX_REFRESH_MAX_ATTEMPTS : undefined,
-        keepRefreshingUntilCode: useYahooMailboxRefreshResendCycle ? false : undefined,
+        useYahooForegroundRefreshFlow,
+        yahooForegroundRefreshIntervalMs: useYahooForegroundRefreshFlow ? YAHOO_VERIFICATION_REFRESH_INTERVAL_MS : undefined,
+        yahooForegroundRefreshesPerResend: useYahooForegroundRefreshFlow ? YAHOO_VERIFICATION_RESEND_AFTER_REFRESHES : undefined,
+        yahooForegroundMaxPageRefreshes: useYahooForegroundRefreshFlow ? YAHOO_VERIFICATION_MAX_PAGE_REFRESHES : undefined,
         resendIntervalMs: (mail.provider === HOTMAIL_PROVIDER || mail.provider === '2925')
           ? 0
-          : (useYahooMailboxRefreshResendCycle
-            ? YAHOO_MAILBOX_RESEND_INTERVAL_MS
-            : STANDARD_MAIL_VERIFICATION_RESEND_INTERVAL_MS),
+          : STANDARD_MAIL_VERIFICATION_RESEND_INTERVAL_MS,
       });
     }
 

@@ -280,6 +280,85 @@ test('verification flow skips 2925 mailbox preclear when using a fixed signup ma
   assert.deepStrictEqual(mailMessages, ['POLL_EMAIL', 'DELETE_ALL_EMAILS']);
 });
 
+test('verification flow routes yahoo verification through foreground refresh mode when enabled', async () => {
+  const mailMessages = [];
+  const resendMessages = [];
+
+  const helpers = api.createVerificationFlowHelpers({
+    addLog: async () => {},
+    chrome: {
+      tabs: {
+        update: async () => {},
+      },
+    },
+    CLOUDFLARE_TEMP_EMAIL_PROVIDER: 'cloudflare-temp-email',
+    completeStepFromBackground: async () => {},
+    confirmCustomVerificationStepBypassRequest: async () => ({ confirmed: true }),
+    getHotmailVerificationPollConfig: () => ({}),
+    getHotmailVerificationRequestTimestamp: () => 0,
+    getState: async () => ({ mailProvider: 'yahoo' }),
+    getTabId: async () => 1,
+    HOTMAIL_PROVIDER: 'hotmail-api',
+    isStopError: () => false,
+    isTabAlive: async () => true,
+    LUCKMAIL_PROVIDER: 'luckmail-api',
+    MAIL_2925_VERIFICATION_INTERVAL_MS: 15000,
+    MAIL_2925_VERIFICATION_MAX_ATTEMPTS: 15,
+    pollCloudflareTempEmailVerificationCode: async () => ({}),
+    pollHotmailVerificationCode: async () => ({}),
+    pollLuckmailVerificationCode: async () => ({}),
+    reuseOrCreateTab: async () => {},
+    sendToContentScript: async (_source, message) => {
+      if (message.type === 'RESEND_VERIFICATION_CODE') {
+        resendMessages.push(message.type);
+        return {};
+      }
+      if (message.type === 'FILL_CODE') {
+        return {};
+      }
+      return {};
+    },
+    sendToMailContentScriptResilient: async (_mail, message) => {
+      mailMessages.push(message.type);
+      if (message.type === 'YAHOO_CHECK_TOP_MESSAGE') {
+        return { code: '654321', emailTimestamp: 123 };
+      }
+      return {};
+    },
+    setState: async () => {},
+    setStepStatus: async () => {},
+    sleepWithStop: async () => {},
+    throwIfStopped: () => {},
+    VERIFICATION_POLL_MAX_ROUNDS: 5,
+  });
+
+  await helpers.resolveVerificationStep(
+    4,
+    {
+      email: 'user@example.com',
+      mailProvider: 'yahoo',
+      lastSignupCode: null,
+    },
+    {
+      provider: 'yahoo',
+      label: 'Yahoo 邮箱',
+      source: 'yahoo-mail',
+      url: 'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX',
+    },
+    {
+      useYahooForegroundRefreshFlow: true,
+      yahooForegroundRefreshIntervalMs: 5000,
+      yahooForegroundRefreshesPerResend: 3,
+      yahooForegroundMaxPageRefreshes: 60,
+      filterAfterTimestamp: 123456,
+      requestFreshCodeFirst: false,
+    }
+  );
+
+  assert.deepStrictEqual(resendMessages, ['RESEND_VERIFICATION_CODE']);
+  assert.deepStrictEqual(mailMessages, ['YAHOO_CHECK_TOP_MESSAGE']);
+});
+
 test('verification flow treats add-phone after login code submit as fatal instead of completing step 8', async () => {
   const events = [];
 

@@ -37,6 +37,8 @@ importScripts(
   'yahoo-utils.js'
 );
 
+console.warn('[MultiPage:bg] DEBUG_BUILD=YF-20260425-2308 service worker loaded');
+
 const SHARED_STEP_DEFINITIONS = self.MultiPageStepDefinitions?.getSteps?.() || [];
 const STEP_IDS = SHARED_STEP_DEFINITIONS
   .map((definition) => Number(definition?.id))

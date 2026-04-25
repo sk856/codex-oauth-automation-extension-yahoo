@@ -206,22 +206,11 @@ function isEmailVerificationPage() {
   return /\/email-verification(?:[/?#]|$)/i.test(location.pathname || '');
 }
 
-async function getCurrentMailProviderFromSession() {
-  try {
-    const state = await chrome.storage.session.get(['mailProvider']);
-    return String(state?.mailProvider || '').trim().toLowerCase();
-  } catch {
-    return '';
-  }
-}
-
 async function resendVerificationCode(step, timeout = 45000) {
-  const currentMailProvider = await getCurrentMailProviderFromSession();
-  if (currentMailProvider === 'yahoo') {
-    throw new Error(`步骤 ${step}：Yahoo 模式禁止在认证页重新发送验证码，请切回 Yahoo 标准收件箱页继续轮询。`);
-  }
+  log(`步骤 ${step}：开始执行认证页重新发送验证码逻辑，当前 URL=${location.href} timeout=${timeout}`, 'warn');
   if (step === 8) {
     await waitForLoginVerificationPageReady();
+    log(`步骤 ${step}：登录验证码页面已就绪，准备点击重新发送。`, 'info');
   }
 
   const start = Date.now();
@@ -241,10 +230,15 @@ async function resendVerificationCode(step, timeout = 45000) {
 
     action = findResendVerificationCodeTrigger({ allowDisabled: true });
 
+    if (action) {
+      log(`步骤 ${step}：已找到重新发送按钮 text=${getActionText(action)} enabled=${isActionEnabled(action)} URL=${location.href}`, 'info');
+    }
+
     if (action && isActionEnabled(action)) {
       log(`步骤 ${step}：重新发送验证码按钮已可用。`);
       await humanPause(350, 900);
       simulateClick(action);
+      log(`步骤 ${step}：已点击重新发送验证码按钮 text=${getActionText(action)}`, 'warn');
       await sleep(1200);
 
       // After clicking resend, check if 405 error appeared
@@ -255,6 +249,7 @@ async function resendVerificationCode(step, timeout = 45000) {
         continue;
       }
 
+      log(`步骤 ${step}：认证页重新发送验证码点击完成，准备返回后台继续流程。`, 'warn');
       return {
         resent: true,
         buttonText: getActionText(action),
@@ -263,7 +258,7 @@ async function resendVerificationCode(step, timeout = 45000) {
 
     if (action && !loggedWaiting) {
       loggedWaiting = true;
-      log(`步骤 ${step}：正在等待重新发送验证码按钮变为可点击...`);
+      log(`步骤 ${step}：已找到重新发送验证码按钮，但当前不可点击，正在等待按钮可用...`, 'warn');
     }
 
     await sleep(250);

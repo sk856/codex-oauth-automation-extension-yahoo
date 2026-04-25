@@ -6,7 +6,7 @@ const source = fs.readFileSync('background/steps/fetch-login-code.js', 'utf8');
 const globalScope = {};
 const api = new Function('self', `${source}; return self.MultiPageBackgroundStep8;`)(globalScope);
 
-test('step 8 uses yahoo refresh-then-resend polling cycle', async () => {
+test('step 8 uses yahoo foreground refresh + auth resend polling cycle', async () => {
   let capturedOptions = null;
   const realDateNow = Date.now;
   const realSetTimeout = global.setTimeout;
@@ -62,9 +62,9 @@ test('step 8 uses yahoo refresh-then-resend polling cycle', async () => {
   }
 
   assert.equal(capturedOptions.requestFreshCodeFirst, false);
-  assert.equal(capturedOptions.lastResendAt, 700000);
-  assert.equal(capturedOptions.intervalMs, 10000);
-  assert.equal(capturedOptions.maxAttempts, 7);
-  assert.equal(capturedOptions.keepRefreshingUntilCode, false);
-  assert.equal(capturedOptions.resendIntervalMs, 60000);
+  assert.equal(capturedOptions.useYahooForegroundRefreshFlow, true);
+  assert.equal(capturedOptions.yahooForegroundRefreshIntervalMs, 5000);
+  assert.equal(capturedOptions.yahooForegroundRefreshesPerResend, 3);
+  assert.equal(capturedOptions.yahooForegroundMaxPageRefreshes, 60);
+  assert.equal(capturedOptions.resendIntervalMs, 25000);
 });
