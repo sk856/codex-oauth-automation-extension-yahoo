@@ -12,6 +12,7 @@
       broadcastAutoRunStatus,
       broadcastStopToContentScripts,
       cancelPendingCommands,
+      cleanupStartupTabsBeforeFlowStart,
       clearStopRequest,
       createAutoRunSessionId,
       getAutoRunStatusPayload,
@@ -396,6 +397,9 @@
             };
             await resetState();
             await setState(keepSettings);
+            if (typeof cleanupStartupTabsBeforeFlowStart === 'function') {
+              await cleanupStartupTabsBeforeFlowStart();
+            }
             deps.chrome.runtime.sendMessage({ type: 'AUTO_RUN_RESET' }).catch(() => { });
             await sleepWithStop(500);
           } else {

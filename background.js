@@ -5573,6 +5573,93 @@ async function executeStepAndWait(step, delayAfter = 2000) {
   }
 }
 
+function isStartupYahooTabUrl(url = '') {
+  try {
+    const parsed = new URL(String(url || '').trim());
+    return /(^|\.)mail\.yahoo\.com$/i.test(parsed.hostname || '');
+  } catch {
+    return false;
+  }
+}
+
+function isStartupChatgptTabUrl(url = '') {
+  try {
+    const parsed = new URL(String(url || '').trim());
+    const hostname = String(parsed.hostname || '').trim().toLowerCase();
+    return hostname === 'chatgpt.com'
+      || hostname === 'chat.openai.com'
+      || hostname === 'auth.openai.com'
+      || hostname === 'auth0.openai.com'
+      || hostname === 'accounts.openai.com';
+  } catch {
+    return false;
+  }
+}
+
+function isStartupLocalhostOAuthCallbackTabUrl(url = '') {
+  return isLocalhostOAuthCallbackUrl(url);
+}
+
+async function cleanupStartupTabsBeforeFlowStart() {
+  const tabs = await chrome.tabs.query({}).catch(() => []);
+  const yahooTabIds = [];
+  const chatgptTabIds = [];
+  const localhostCallbackTabIds = [];
+
+  for (const tab of tabs || []) {
+    if (!Number.isInteger(tab?.id)) continue;
+    const url = String(tab?.url || '').trim();
+    if (!url) continue;
+
+    if (isStartupYahooTabUrl(url)) {
+      yahooTabIds.push(tab.id);
+      continue;
+    }
+
+    if (isStartupChatgptTabUrl(url)) {
+      chatgptTabIds.push(tab.id);
+      continue;
+    }
+
+    if (isStartupLocalhostOAuthCallbackTabUrl(url)) {
+      localhostCallbackTabIds.push(tab.id);
+    }
+  }
+
+  const tabIdsToClose = [...new Set([...yahooTabIds, ...chatgptTabIds, ...localhostCallbackTabIds])];
+  if (!tabIdsToClose.length) {
+    return { yahooClosed: 0, chatgptClosed: 0, localhostCallbackClosed: 0, totalClosed: 0 };
+  }
+
+  await chrome.tabs.remove(tabIdsToClose).catch(() => {});
+
+  const registry = await getTabRegistry();
+  let registryChanged = false;
+  if (registry['yahoo-mail']?.tabId && tabIdsToClose.includes(registry['yahoo-mail'].tabId)) {
+    registry['yahoo-mail'] = null;
+    registryChanged = true;
+  }
+  if (registry['signup-page']?.tabId && tabIdsToClose.includes(registry['signup-page'].tabId)) {
+    registry['signup-page'] = null;
+    registryChanged = true;
+  }
+  if (registryChanged) {
+    await setState({ tabRegistry: registry });
+  }
+
+  await addLog(
+    `流程开始前已关闭 ${yahooTabIds.length} 个 Yahoo 标签页、${chatgptTabIds.length} 个 ChatGPT/认证标签页、${localhostCallbackTabIds.length} 个 localhost 认证成功页，防止标签页堆积。`,
+    'info'
+  );
+
+  return {
+    yahooClosed: yahooTabIds.length,
+    chatgptClosed: chatgptTabIds.length,
+    localhostCallbackClosed: localhostCallbackTabIds.length,
+    totalClosed: tabIdsToClose.length,
+  };
+}
+
 function getEmailGeneratorLabel(generator) {
   const customEmailPoolGenerator = typeof CUSTOM_EMAIL_POOL_GENERATOR === 'string'
     ? CUSTOM_EMAIL_POOL_GENERATOR
@@ -5839,6 +5926,7 @@ const autoRunController = self.MultiPageBackgroundAutoRunController?.createAutoR
   broadcastAutoRunStatus,
   broadcastStopToContentScripts,
   cancelPendingCommands,
+  cleanupStartupTabsBeforeFlowStart,
   clearStopRequest: () => clearStopRequest(),
   createAutoRunSessionId: () => createAutoRunSessionId(),
   getAutoRunStatusPayload,
@@ -6480,6 +6568,7 @@ const verificationFlowHelpers = self.MultiPageBackgroundVerificationFlow?.create
 });
 const step1Executor = self.MultiPageBackgroundStep1?.createStep1Executor({
   addLog,
+  cleanupStartupTabsBeforeFlowStart,
   completeStepFromBackground,
   openSignupEntryTab,
 });

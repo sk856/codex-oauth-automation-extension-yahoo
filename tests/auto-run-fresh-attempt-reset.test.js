@@ -89,6 +89,7 @@ const DEFAULT_STATE = {
 
 let stopRequested = false;
 let runCalls = 0;
+let cleanupCalls = 0;
 let autoRunSessionId = 0;
 let autoRunSessionSeed = 1000;
 
@@ -179,6 +180,10 @@ async function broadcastAutoRunStatus(phase, payload = {}) {
   await setState({
     ...getAutoRunStatusPayload(phase, payload),
   });
+}
+
+async function cleanupStartupTabsBeforeFlowStart() {
+  cleanupCalls += 1;
 }
 
 async function sleepWithStop() {}
@@ -275,6 +280,7 @@ const controller = self.MultiPageBackgroundAutoRunController.createAutoRunContro
   broadcastAutoRunStatus,
   broadcastStopToContentScripts,
   cancelPendingCommands,
+  cleanupStartupTabsBeforeFlowStart,
   clearStopRequest,
   createAutoRunSessionId,
   getAutoRunStatusPayload,
@@ -306,6 +312,7 @@ return {
   snapshot() {
     return {
       runCalls,
+      cleanupCalls,
       autoRunActive: runtime.state.autoRunActive,
       autoRunCurrentRun: runtime.state.autoRunCurrentRun,
       autoRunTotalRuns: runtime.state.autoRunTotalRuns,
@@ -323,6 +330,7 @@ return {
 
   const snapshot = api.snapshot();
   assert.strictEqual(snapshot.runCalls, 2, 'auto-run should enter the second fresh attempt');
+  assert.strictEqual(snapshot.cleanupCalls, 2, 'each fresh auto-run round should clean startup tabs once before restarting');
   assert.strictEqual(snapshot.currentState.autoRunPhase, 'complete', 'both runs should complete after reset');
   assert.strictEqual(snapshot.currentState.autoRunCurrentRun, 2, 'final run index should be recorded');
   assert.strictEqual(snapshot.autoRunActive, false, 'auto-run should exit active state after completion');
