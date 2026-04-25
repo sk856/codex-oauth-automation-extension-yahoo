@@ -835,6 +835,81 @@ test('verification flow forces yahoo inbox before every poll and skips auth-page
   assert.equal(reuseCalls[0][1], 'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX');
 });
 
+test('verification flow never calls auth-page resend for yahoo after invalid code even when resend window has elapsed', async () => {
+  const resendCalls = [];
+  const reuseCalls = [];
+  let submitCount = 0;
+  let pollCount = 0;
+
+  const helpers = api.createVerificationFlowHelpers({
+    addLog: async () => {},
+    chrome: { tabs: { update: async () => {} } },
+    CLOUDFLARE_TEMP_EMAIL_PROVIDER: 'cloudflare-temp-email',
+    completeStepFromBackground: async () => {},
+    confirmCustomVerificationStepBypassRequest: async () => ({ confirmed: true }),
+    getHotmailVerificationPollConfig: () => ({}),
+    getHotmailVerificationRequestTimestamp: () => 0,
+    getState: async () => ({}),
+    getTabId: async () => 1,
+    HOTMAIL_PROVIDER: 'hotmail-api',
+    isStopError: () => false,
+    LUCKMAIL_PROVIDER: 'luckmail-api',
+    MAIL_2925_VERIFICATION_INTERVAL_MS: 15000,
+    MAIL_2925_VERIFICATION_MAX_ATTEMPTS: 15,
+    pollCloudflareTempEmailVerificationCode: async () => ({}),
+    pollHotmailVerificationCode: async () => ({}),
+    pollLuckmailVerificationCode: async () => ({}),
+    reuseOrCreateTab: async (...args) => { reuseCalls.push(args); },
+    sendToContentScript: async (_source, message) => {
+      if (message.type === 'RESEND_VERIFICATION_CODE') {
+        resendCalls.push(message.step);
+      }
+      if (message.type === 'FILL_CODE') {
+        submitCount += 1;
+        return submitCount === 1 ? { invalidCode: true, errorText: '代码不正确' } : {};
+      }
+      return {};
+    },
+    sendToMailContentScriptResilient: async () => {
+      pollCount += 1;
+      return {
+        code: pollCount === 1 ? '111111' : '222222',
+        emailTimestamp: pollCount,
+      };
+    },
+    setState: async () => {},
+    setStepStatus: async () => {},
+    sleepWithStop: async () => {},
+    throwIfStopped: () => {},
+    VERIFICATION_POLL_MAX_ROUNDS: 5,
+  });
+
+  await helpers.resolveVerificationStep(
+    4,
+    {
+      email: 'user@example.com',
+      mailProvider: 'yahoo',
+      lastSignupCode: null,
+      verificationResendCount: 2,
+    },
+    {
+      provider: 'yahoo',
+      label: 'Yahoo 邮箱',
+      source: 'yahoo-mail',
+      url: 'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX',
+      inject: ['content/yahoo-mail.js'],
+      injectSource: 'yahoo-mail',
+    },
+    {
+      resendIntervalMs: 25000,
+      lastResendAt: Date.now() - 60000,
+    }
+  );
+
+  assert.deepStrictEqual(resendCalls, []);
+  assert.ok(reuseCalls.length >= 1);
+});
+
 test('verification flow uses configured signup resend count for step 4', async () => {
   const resendSteps = [];
   let pollCalls = 0;

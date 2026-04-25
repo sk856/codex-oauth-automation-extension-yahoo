@@ -867,12 +867,14 @@
             const remainingBeforeResendMs = resendIntervalMs > 0 && lastResendAt > 0
               ? Math.max(0, resendIntervalMs - (Date.now() - lastResendAt))
               : 0;
-            if (remainingBeforeResendMs > 0) {
+            if (mail?.provider === 'yahoo' || remainingBeforeResendMs > 0) {
               const immediateMailboxRetryFilterAfterTimestamp = Date.now();
               nextFilterAfterTimestamp = immediateMailboxRetryFilterAfterTimestamp;
               await reopenYahooInboxForRetry(step, mail);
               await addLog(
-                `步骤 ${step}：验证码被拒绝后，先等待新验证码到达并重新读取邮箱，不立即重发（${attempt + 1}/${maxSubmitAttempts}）。`,
+                mail?.provider === 'yahoo'
+                  ? `步骤 ${step}：Yahoo 模式禁止在认证页重新发送验证码，改为回标准收件箱继续刷新新验证码（${attempt + 1}/${maxSubmitAttempts}）。`
+                  : `步骤 ${step}：验证码被拒绝后，先等待新验证码到达并重新读取邮箱，不立即重发（${attempt + 1}/${maxSubmitAttempts}）。`,
                 'warn'
               );
               const retryResult = await pollFreshVerificationCode(step, state, mail, {
