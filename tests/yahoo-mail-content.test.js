@@ -25,11 +25,10 @@ test('yahoo mail content keeps time-based picking and uses qq-like refresh rhyth
   assert.match(source, /const keepRefreshingUntilCode = payload\.keepRefreshingUntilCode !== false;/);
 });
 
-test('yahoo mail content supports checking the top inbox message directly', () => {
-  assert.match(source, /message\.type === 'YAHOO_CHECK_TOP_MESSAGE'/);
-  assert.match(source, /async function handleCheckTopMessage\(step, payload\)/);
-  assert.match(source, /最顶部邮件不是目标验证码邮件/);
-  assert.match(source, /最顶部邮件命中验证码/);
+test('yahoo mail content triggers spa inbox refresh during polling', () => {
+  assert.match(source, /async function refreshYahooInboxList\(attempt\)/);
+  assert.match(source, /a\[data-test-folder-name="Inbox"\], a\[href\*="\/n\/inbox"\]/);
+  assert.match(source, /button\[data-test-id="icon-btn-refresh"\]/);
 });
 
 test('yahoo latest mail row lookup falls back to generic message rows', () => {

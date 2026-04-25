@@ -37,7 +37,7 @@ importScripts(
   'yahoo-utils.js'
 );
 
-console.warn('[MultiPage:bg] DEBUG_BUILD=YF-20260425-2308 service worker loaded');
+console.warn('[MultiPage:bg] DEBUG_BUILD=YHMAIN-20260425-2318 service worker loaded');
 
 const SHARED_STEP_DEFINITIONS = self.MultiPageStepDefinitions?.getSteps?.() || [];
 const STEP_IDS = SHARED_STEP_DEFINITIONS
