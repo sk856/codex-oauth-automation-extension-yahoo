@@ -138,7 +138,12 @@
       const effectiveProvider = resolveEffectiveMailProvider(rawMail, state);
       const mail = effectiveProvider && effectiveProvider !== rawMail.provider
         ? { ...rawMail, provider: effectiveProvider }
-        : rawMail;
+        : { ...rawMail };
+
+      if (effectiveProvider === 'yahoo') {
+        mail.url = 'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX';
+        mail.navigateOnReuse = true;
+      }
 
       const stepStartedAt = Date.now();
       const verificationFilterAfterTimestamp = mail.provider === '2925'

@@ -1236,6 +1236,84 @@ test('verification flow yahoo top-message branch does not use resend timestamp a
   }
 });
 
+test('verification flow normalizes yahoo legacy inbox url back to standard all inbox during refresh', async () => {
+  const reuseCalls = [];
+
+  const helpers = api.createVerificationFlowHelpers({
+    addLog: async () => {},
+    chrome: { tabs: { update: async () => {} } },
+    CLOUDFLARE_TEMP_EMAIL_PROVIDER: 'cloudflare-temp-email',
+    completeStepFromBackground: async () => {},
+    confirmCustomVerificationStepBypassRequest: async () => ({ confirmed: true }),
+    getHotmailVerificationPollConfig: () => ({}),
+    getHotmailVerificationRequestTimestamp: () => 0,
+    getState: async () => ({}),
+    getTabId: async () => 1,
+    HOTMAIL_PROVIDER: 'hotmail-api',
+    isStopError: () => false,
+    LUCKMAIL_PROVIDER: 'luckmail-api',
+    MAIL_2925_VERIFICATION_INTERVAL_MS: 15000,
+    MAIL_2925_VERIFICATION_MAX_ATTEMPTS: 15,
+    pollCloudflareTempEmailVerificationCode: async () => ({}),
+    pollHotmailVerificationCode: async () => ({}),
+    pollLuckmailVerificationCode: async () => ({}),
+    reuseOrCreateTab: async (...args) => { reuseCalls.push(args); },
+    sendToContentScript: async (_source, message) => {
+      if (message.type === 'RESEND_VERIFICATION_CODE') return {};
+      if (message.type === 'FILL_CODE') return {};
+      return {};
+    },
+    sendToMailContentScriptResilient: async (_mail, message) => {
+      if (message.type === 'YAHOO_CHECK_TOP_MESSAGE') {
+        return {
+          ok: true,
+          code: '654321',
+          emailTimestamp: 999,
+          topMessageFingerprint: 'all-inbox-normalized',
+        };
+      }
+      return {};
+    },
+    setState: async () => {},
+    setStepStatus: async () => {},
+    sleepWithStop: async () => {},
+    throwIfStopped: () => {},
+    VERIFICATION_POLL_MAX_ROUNDS: 5,
+  });
+
+  await helpers.resolveVerificationStep(
+    8,
+    {
+      email: 'user@example.com',
+      mailProvider: 'yahoo',
+      lastLoginCode: null,
+    },
+    {
+      provider: 'yahoo',
+      label: 'Yahoo 邮箱',
+      source: 'yahoo-mail',
+      url: 'https://mail.yahoo.com/n/inbox/all',
+      inject: ['content/yahoo-mail.js'],
+      injectSource: 'yahoo-mail',
+    },
+    {
+      intervalMs: 5000,
+      maxAttempts: 60,
+      refreshesBeforeResend: 3,
+      resendIntervalMs: 15000,
+      requestFreshCodeFirst: false,
+      lastResendAt: 0,
+      maxResendRequests: 0,
+      keepRefreshingUntilCode: false,
+    }
+  );
+
+  assert.ok(reuseCalls.length >= 1);
+  for (const call of reuseCalls) {
+    assert.equal(call[1], 'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX');
+  }
+});
+
 test('verification flow stores yahoo top fingerprint after successful top-message hit', async () => {
   const statePayloads = [];
 

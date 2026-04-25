@@ -450,11 +450,19 @@
     function getYahooInboxUrl(mail) {
       const fallbackUrl = 'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX';
       const candidateUrl = String(mail?.url || '').trim();
-      if (/https:\/\/mail\.yahoo\.com\/n\/inbox(?:\/priority|\/all)?(?:[/?#].*)?$/i.test(candidateUrl)
-        || /\/n\/inbox\/all\?listFilter=(?:ALL_INBOX|PRIORITY)/i.test(candidateUrl)
-        || /\/n\/inbox\/all(?:[/?#].*)?$/i.test(candidateUrl)) {
-        return candidateUrl;
-      }
+
+      try {
+        const parsed = new URL(candidateUrl);
+        const isYahooInbox = /(^|\.)mail\.yahoo\.com$/i.test(parsed.hostname)
+          && /^\/n\/inbox\/all\/?$/i.test(parsed.pathname || '');
+        if (isYahooInbox) {
+          const accountIds = String(parsed.searchParams.get('accountIds') || '').trim();
+          return accountIds
+            ? `${fallbackUrl}&accountIds=${encodeURIComponent(accountIds)}`
+            : fallbackUrl;
+        }
+      } catch {}
+
       return fallbackUrl;
     }
 
@@ -500,37 +508,48 @@
         ? `步骤 ${step}：轮询 Yahoo 前先强制回到标准收件箱页 ${targetUrl}`
         : String(options.logMessage || '').trim();
 
+      const normalizedMail = {
+        ...mail,
+        url: targetUrl,
+        navigateOnReuse: true,
+      };
+
       if (typeof reuseOrCreateTab === 'function') {
         if (logMessage) {
           await addLog(logMessage, options.logLevel || 'info');
         }
 
-        await reuseOrCreateTab(mail.source, targetUrl, {
-          inject: mail.inject,
-          injectSource: mail.injectSource,
+        await reuseOrCreateTab(normalizedMail.source, targetUrl, {
+          inject: normalizedMail.inject,
+          injectSource: normalizedMail.injectSource,
           reloadIfSameUrl: true,
         });
         if (waitMs > 0) {
           await sleepWithStop(waitMs);
         }
+        if (mail && typeof mail === 'object' && mail.url !== targetUrl) {
+          mail.url = targetUrl;
+        }
         return true;
       }
 
       const mailTabId = typeof getTabId === 'function'
-        ? await getTabId(mail.source).catch(() => null)
+        ? await getTabId(normalizedMail.source).catch(() => null)
         : null;
-      if (!Number.isInteger(mailTabId) || !chrome?.tabs?.reload) {
-        await addLog(`步骤 ${step}：当前缺少 reuseOrCreateTab，且无法定位 Yahoo 标签页执行兜底刷新；将继续使用当前邮箱页检查顶部邮件。`, 'warn');
+      if (!Number.isInteger(mailTabId) || !chrome?.tabs?.update) {
+        await addLog(`步骤 ${step}：当前缺少 reuseOrCreateTab，且无法定位 Yahoo 标签页执行兜底导航；将继续使用当前邮箱页检查顶部邮件。`, 'warn');
         return false;
       }
 
       if (logMessage) {
-        await addLog(`${logMessage}（当前使用 chrome.tabs.reload 兜底刷新）`, options.logLevel || 'info');
+        await addLog(`${logMessage}（当前使用 chrome.tabs.update 强制切到标准收件箱）`, options.logLevel || 'info');
       }
-      await chrome.tabs.update(mailTabId, { active: true }).catch(() => {});
-      await chrome.tabs.reload(mailTabId, { bypassCache: false }).catch(() => {});
+      await chrome.tabs.update(mailTabId, { url: targetUrl, active: true }).catch(() => {});
       if (waitMs > 0) {
         await sleepWithStop(waitMs);
+      }
+      if (mail && typeof mail === 'object' && mail.url !== targetUrl) {
+        mail.url = targetUrl;
       }
       return true;
     }

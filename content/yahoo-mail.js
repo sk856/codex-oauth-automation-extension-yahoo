@@ -130,9 +130,15 @@ function ensureYahooLoggedIn(actionLabel = 'Yahoo 邮箱操作') {
 // 判断指定地址是否属于 Yahoo 收件箱页面。
 function isYahooInboxPage(url = location.href) {
   const value = String(url || '').trim();
-  return /https:\/\/mail\.yahoo\.com\/n\/inbox(?:\/priority|\/all)?(?:[/?#].*)?$/i.test(value)
-    || /https:\/\/mail\.yahoo\.com\/n\/inbox\/all\?listFilter=(?:ALL_INBOX|PRIORITY)(?:&accountIds=\d+)?(?:[&#].*)?$/i.test(value)
-    || /\/n\/inbox\/all(?:[/?#].*)?$/i.test(value);
+
+  try {
+    const parsed = new URL(value, location.origin);
+    const isYahooMailHost = /(^|\.)mail\.yahoo\.com$/i.test(parsed.hostname);
+    const isAllInboxPath = /^\/n\/inbox\/all\/?$/i.test(parsed.pathname || '');
+    return isYahooMailHost && isAllInboxPath;
+  } catch {
+    return /\/n\/inbox\/all(?:[/?#].*)?$/i.test(value);
+  }
 }
 
 // 根据页面文本判断是否像 Yahoo 设置页 DOM。
@@ -565,11 +571,24 @@ function rowMatchesFilters(text, payload) {
   return senderMatch || subjectMatch;
 }
 
+function normalizeYahooFingerprintText(value) {
+  return normalizeText(String(value || ''))
+    .replace(/\b\d{1,3}\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?)\s+ago\b/gi, ' ')
+    .replace(/\b(?:just now|today|yesterday)\b/gi, ' ')
+    .replace(/\d{1,3}\s*(?:秒|分钟|分|小时|天)前/g, ' ')
+    .replace(/(?:今天|昨天)\s*/g, ' ')
+    .replace(/(?:上午|下午)?\s*\d{1,2}:\d{2}(?:\s*(?:am|pm))?/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 240);
+}
+
 function buildYahooTopMessageFingerprint(row, rowText, rowCode, rowTimestamp) {
   if (!(row instanceof HTMLElement)) {
     return '';
   }
 
+  const normalizedRowText = normalizeYahooFingerprintText(rowText);
   const identityParts = [
     row.getAttribute('data-id'),
     row.getAttribute('data-test-id'),
@@ -579,8 +598,7 @@ function buildYahooTopMessageFingerprint(row, rowText, rowCode, rowTimestamp) {
     row.querySelector('a[href]')?.getAttribute('href'),
     row.querySelector('time, [datetime]')?.getAttribute('datetime'),
     rowCode?.code || '',
-    rowTimestamp > 0 ? String(rowTimestamp) : '',
-    String(rowText || '').slice(0, 240),
+    normalizedRowText,
   ].map((item) => normalizeText(item)).filter(Boolean);
 
   return identityParts.join(' | ');
@@ -592,6 +610,7 @@ function evaluateYahooTopMessageFreshness(row, rowText, rowCode, rowTimestamp, p
   const previousAcceptedEmailTimestamp = Math.max(0, Number(payload.previousAcceptedEmailTimestamp || 0) || 0);
   const requestedAt = Math.max(0, Number(payload.requestedAt || 0) || 0);
   const freshnessSkewMs = Math.max(60000, Number(payload.yahooFreshnessSkewMs || 180000) || 180000);
+  const topRowCodeFallbackMatched = Boolean(payload.yahooTopRowOnly && rowCode?.code);
 
   const fingerprintChanged = Boolean(previousTopMessageFingerprint)
     && Boolean(topMessageFingerprint)
@@ -607,7 +626,7 @@ function evaluateYahooTopMessageFreshness(row, rowText, rowCode, rowTimestamp, p
     && requestedAt > 0
     && Boolean(payload.yahooTopRowOnly)
     && Boolean(rowCode?.code)
-    && Boolean(filterMatched);
+    && (Boolean(filterMatched) || topRowCodeFallbackMatched);
 
   let freshnessMatched = false;
   let freshnessReason = '未获得本轮新邮件证据';
@@ -634,6 +653,7 @@ function evaluateYahooTopMessageFreshness(row, rowText, rowCode, rowTimestamp, p
     previousAcceptedEmailTimestamp,
     requestedAt,
     freshnessSkewMs,
+    topRowCodeFallbackMatched,
     fingerprintChanged,
     timestampNotOlderThanRequest,
     timestampAdvancedBeyondPreviousSuccess,
@@ -748,11 +768,10 @@ async function addSoftInboxPollDelay(intervalMs, attempt, maxAttempts, reason = 
 // 刷新收件箱前先保证还停留在正确页面。
 async function refreshInbox(attempt) {
   ensureYahooLoggedIn('刷新 Yahoo 邮箱');
-  const targetUrl = normalizeComparableYahooUrl(YAHOO_INBOX_URL);
   const currentUrl = normalizeComparableYahooUrl(location.href);
 
-  if (currentUrl !== targetUrl) {
-    log(`Yahoo：当前页不是标准收件箱地址，要求后台先回到 ${YAHOO_INBOX_URL} 再刷新。href=${location.href}`, 'warn');
+  if (!isYahooInboxPage(currentUrl)) {
+    log(`Yahoo：当前页不属于 all 收件箱路径，要求后台先回到 ${YAHOO_INBOX_URL} 再刷新。href=${location.href}`, 'warn');
     throw new Error(`YAHOO_INBOX_REOPEN_REQUIRED::${YAHOO_INBOX_URL}`);
   }
 

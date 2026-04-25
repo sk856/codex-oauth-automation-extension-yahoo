@@ -1588,12 +1588,29 @@ async function waitForKnownLoginAuthState(timeout = 15000) {
 async function waitForLoginVerificationPageReady(timeout = 10000) {
   const start = Date.now();
   let snapshot = inspectLoginAuthState();
+  let recoveryCount = 0;
+  const maxRecoveryCount = 3;
 
   while (Date.now() - start < timeout) {
     throwIfStopped();
     snapshot = inspectLoginAuthState();
     if (snapshot.state === 'verification_page') {
       return snapshot;
+    }
+    if (snapshot.state === 'login_timeout_error_page') {
+      if (recoveryCount >= maxRecoveryCount) {
+        break;
+      }
+      recoveryCount += 1;
+      log(`步骤 8：检测到登录验证码页前的 405/重试页，正在自动恢复（${recoveryCount}/${maxRecoveryCount}）...`, 'warn');
+      await recoverCurrentAuthRetryPage({
+        flow: 'auth',
+        logLabel: '步骤 8：检测到登录验证码页前的认证重试页，正在点击“重试”恢复',
+        step: 8,
+        timeoutMs: Math.max(3000, timeout - (Date.now() - start)),
+      });
+      await sleep(300);
+      continue;
     }
     if (snapshot.state !== 'unknown') {
       break;
