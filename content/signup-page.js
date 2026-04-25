@@ -206,7 +206,20 @@ function isEmailVerificationPage() {
   return /\/email-verification(?:[/?#]|$)/i.test(location.pathname || '');
 }
 
+async function getCurrentMailProviderFromSession() {
+  try {
+    const state = await chrome.storage.session.get(['mailProvider']);
+    return String(state?.mailProvider || '').trim().toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
 async function resendVerificationCode(step, timeout = 45000) {
+  const currentMailProvider = await getCurrentMailProviderFromSession();
+  if (currentMailProvider === 'yahoo') {
+    throw new Error(`步骤 ${step}：Yahoo 模式禁止在认证页重新发送验证码，请切回 Yahoo 标准收件箱页继续轮询。`);
+  }
   if (step === 8) {
     await waitForLoginVerificationPageReady();
   }

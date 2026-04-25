@@ -133,3 +133,65 @@ test('tab runtime waitForTabComplete aborts promptly when stop is requested', as
     /Flow stopped\./
   );
 });
+
+test('tab runtime reuseOrCreateTab focuses the tab window when reusing a yahoo inbox tab', async () => {
+  const source = fs.readFileSync('background/tab-runtime.js', 'utf8');
+  const globalScope = {};
+  const api = new Function('self', `${source}; return self.MultiPageBackgroundTabRuntime;`)(globalScope);
+
+  const updates = [];
+  const focusedWindows = [];
+  let state = {
+    tabRegistry: {
+      'yahoo-mail': { tabId: 7, ready: true },
+    },
+    sourceLastUrls: {},
+  };
+
+  const runtime = api.createTabRuntime({
+    LOG_PREFIX: '[test]',
+    addLog: async () => {},
+    chrome: {
+      tabs: {
+        get: async () => ({
+          id: 7,
+          url: 'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX',
+          status: 'complete',
+          windowId: 99,
+        }),
+        update: async (tabId, payload) => {
+          updates.push([tabId, payload]);
+          return {
+            id: tabId,
+            url: 'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX',
+            status: 'complete',
+            windowId: 99,
+          };
+        },
+        query: async () => [],
+      },
+      windows: {
+        update: async (windowId, payload) => {
+          focusedWindows.push([windowId, payload]);
+          return { id: windowId, ...payload };
+        },
+      },
+    },
+    getSourceLabel: (sourceName) => sourceName || 'unknown',
+    getState: async () => state,
+    matchesSourceUrlFamily: () => false,
+    setState: async (updatesPayload) => {
+      state = { ...state, ...updatesPayload };
+    },
+    throwIfStopped: () => {},
+  });
+
+  const tabId = await runtime.reuseOrCreateTab(
+    'yahoo-mail',
+    'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX'
+  );
+
+  assert.equal(tabId, 7);
+  assert.deepStrictEqual(updates, [[7, { active: true }]]);
+  assert.deepStrictEqual(focusedWindows, [[99, { focused: true }]]);
+});

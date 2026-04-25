@@ -16,4 +16,6 @@ test('verification flow module exposes a factory', () => {
   assert.equal(typeof api?.createVerificationFlowHelpers, 'function');
   assert.match(source, /async function reopenYahooInboxForRetry\(step, mail\)/);
   assert.match(source, /async function ensureYahooInboxBeforePolling\(step, mail, options = \{\}\)/);
+  assert.match(source, /currentMailProvider === 'yahoo'/);
+  assert.match(source, /Yahoo 模式禁止在认证页重新发送验证码/);
 });

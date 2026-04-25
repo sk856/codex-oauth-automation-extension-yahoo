@@ -203,6 +203,12 @@
 
     async function requestVerificationCodeResend(step, options = {}) {
       throwIfStopped();
+      const currentState = typeof getState === 'function' ? await getState() : {};
+      const currentMailProvider = String(currentState?.mailProvider || '').trim().toLowerCase();
+      if (currentMailProvider === 'yahoo') {
+        throw new Error(`步骤 ${step}：Yahoo 模式禁止在认证页重新发送验证码，请先切回 Yahoo 标准收件箱页继续轮询。`);
+      }
+
       const signupTabId = await getTabId('signup-page');
       if (!signupTabId) {
         throw new Error('认证页面标签页已关闭，无法重新请求验证码。');

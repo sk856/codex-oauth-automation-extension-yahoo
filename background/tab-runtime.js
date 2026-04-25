@@ -118,6 +118,27 @@
       await setState({ sourceLastUrls });
     }
 
+    async function focusTabWindow(tabId) {
+      if (!Number.isInteger(tabId)) {
+        return;
+      }
+
+      try {
+        if (typeof chrome?.tabs?.get !== 'function' || typeof chrome?.windows?.update !== 'function') {
+          return;
+        }
+
+        const tab = await chrome.tabs.get(tabId);
+        if (!Number.isInteger(tab?.windowId)) {
+          return;
+        }
+
+        await chrome.windows.update(tab.windowId, { focused: true });
+      } catch {
+        // Best-effort only. Some environments may not allow focusing windows.
+      }
+    }
+
     async function closeConflictingTabsForSource(source, currentUrl, options = {}) {
       const { excludeTabIds = [] } = options;
       const excluded = new Set(excludeTabIds.filter((id) => Number.isInteger(id)));
@@ -492,6 +513,7 @@
         const registry = await getTabRegistry();
         if (sameUrl) {
           await chrome.tabs.update(tabId, { active: true });
+          await focusTabWindow(tabId);
           if (shouldReloadOnReuse) {
             if (registry[source]) registry[source].ready = false;
             await setState({ tabRegistry: registry });
@@ -525,6 +547,7 @@
         if (registry[source]) registry[source].ready = false;
         await setState({ tabRegistry: registry });
         await chrome.tabs.update(tabId, { url, active: true });
+        await focusTabWindow(tabId);
 
         await waitForTabUpdateComplete(tabId);
 
@@ -551,6 +574,7 @@
 
       await closeConflictingTabsForSource(source, url);
       const tab = await chrome.tabs.create({ url, active: true });
+      await focusTabWindow(tab.id);
 
       if (options.inject) {
         await waitForTabUpdateComplete(tab.id);
@@ -715,6 +739,7 @@
       rememberSourceLastUrl,
       resolveResponseTimeoutMs,
       reuseOrCreateTab,
+      focusTabWindow,
       sendTabMessageWithTimeout,
       sendToContentScript,
       sendToContentScriptResilient,
