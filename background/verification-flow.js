@@ -367,6 +367,32 @@
       return true;
     }
 
+    async function ensureYahooInboxBeforePolling(step, mail, options = {}) {
+      if (mail?.provider !== 'yahoo' || typeof reuseOrCreateTab !== 'function') {
+        return false;
+      }
+
+      const targetUrl = String(mail?.url || 'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX').trim()
+        || 'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX';
+      const waitMs = Math.max(0, Number(options.waitMs) || 1800);
+      const logMessage = options.logMessage === undefined
+        ? `步骤 ${step}：轮询 Yahoo 前先强制回到标准收件箱页 ${targetUrl}`
+        : String(options.logMessage || '').trim();
+
+      if (logMessage) {
+        await addLog(logMessage, options.logLevel || 'info');
+      }
+
+      await reuseOrCreateTab(mail.source, targetUrl, {
+        inject: mail.inject,
+        injectSource: mail.injectSource,
+      });
+      if (waitMs > 0) {
+        await sleepWithStop(waitMs);
+      }
+      return true;
+    }
+
     async function pollFreshVerificationCodeWithResendInterval(step, state, mail, pollOverrides = {}) {
       const stateKey = getVerificationCodeStateKey(step);
       const rejectedCodes = new Set();
@@ -396,22 +422,36 @@
       const resendIntervalMs = Math.max(0, Number(pollOverrides.resendIntervalMs) || 0);
       let lastResendAt = Number(pollOverrides.lastResendAt) || 0;
       let usedResendRequests = 0;
+      const skipAuthPageResendForYahoo = mail?.provider === 'yahoo';
 
       for (let round = 1; round <= totalRounds; round++) {
         throwIfStopped();
         if (round > 1) {
-          lastResendAt = await requestVerificationCodeResend(step, pollOverrides);
-          usedResendRequests += 1;
-          if (onResendRequestedAt) {
-            const nextFilterAfterTimestamp = await onResendRequestedAt(lastResendAt);
-            if (nextFilterAfterTimestamp !== undefined) {
-              filterAfterTimestamp = nextFilterAfterTimestamp;
+          if (skipAuthPageResendForYahoo) {
+            await ensureYahooInboxBeforePolling(step, mail, {
+              waitMs: 2500,
+              logLevel: 'warn',
+              logMessage: `步骤 ${step}：Yahoo 模式不再在认证页点击“重新发送验证码”，改为先回标准收件箱继续刷新（第 ${round}/${maxRounds} 轮）...`,
+            });
+          } else {
+            lastResendAt = await requestVerificationCodeResend(step, pollOverrides);
+            usedResendRequests += 1;
+            if (onResendRequestedAt) {
+              const nextFilterAfterTimestamp = await onResendRequestedAt(lastResendAt);
+              if (nextFilterAfterTimestamp !== undefined) {
+                filterAfterTimestamp = nextFilterAfterTimestamp;
+              }
             }
           }
         }
 
         while (true) {
           throwIfStopped();
+          await ensureYahooInboxBeforePolling(step, mail, {
+            logMessage: skipAuthPageResendForYahoo
+              ? `步骤 ${step}：开始新一轮 Yahoo 轮询前，先强制回到标准收件箱页。`
+              : '',
+          });
           const payload = getVerificationPollPayload(step, state, {
             ...payloadOverrides,
             filterAfterTimestamp,
@@ -495,7 +535,11 @@
           }
 
           if (round < maxRounds) {
-            await addLog(`步骤 ${step}：已到 25 秒重发间隔，准备重新发送验证码（第 ${round + 1}/${maxRounds} 轮）...`, 'warn');
+            if (skipAuthPageResendForYahoo) {
+              await addLog(`步骤 ${step}：本轮未读到验证码，下一轮将继续回 Yahoo 标准收件箱刷新，不在认证页点击重新发送（${round + 1}/${maxRounds}）...`, 'warn');
+            } else {
+              await addLog(`步骤 ${step}：已到 25 秒重发间隔，准备重新发送验证码（第 ${round + 1}/${maxRounds} 轮）...`, 'warn');
+            }
           }
           break;
         }
@@ -555,18 +599,34 @@
       const maxRounds = maxResendRequests + 1;
       let usedResendRequests = 0;
 
+      const skipAuthPageResendForYahoo = mail?.provider === 'yahoo';
+
       for (let round = 1; round <= maxRounds; round++) {
         throwIfStopped();
         if (round > 1) {
-          const requestedAt = await requestVerificationCodeResend(step, pollOverrides);
-          usedResendRequests += 1;
-          if (typeof onResendRequestedAt === 'function') {
-            const nextFilterAfterTimestamp = await onResendRequestedAt(requestedAt);
-            if (nextFilterAfterTimestamp !== undefined) {
-              filterAfterTimestamp = nextFilterAfterTimestamp;
+          if (skipAuthPageResendForYahoo) {
+            await ensureYahooInboxBeforePolling(step, mail, {
+              waitMs: 2500,
+              logLevel: 'warn',
+              logMessage: `步骤 ${step}：Yahoo 模式不在 /email-verification 页面请求重发，改为回标准收件箱继续刷新（第 ${round}/${maxRounds} 轮）...`,
+            });
+          } else {
+            const requestedAt = await requestVerificationCodeResend(step, pollOverrides);
+            usedResendRequests += 1;
+            if (typeof onResendRequestedAt === 'function') {
+              const nextFilterAfterTimestamp = await onResendRequestedAt(requestedAt);
+              if (nextFilterAfterTimestamp !== undefined) {
+                filterAfterTimestamp = nextFilterAfterTimestamp;
+              }
             }
           }
         }
+
+        await ensureYahooInboxBeforePolling(step, mail, {
+          logMessage: skipAuthPageResendForYahoo
+            ? `步骤 ${step}：当前轮询前先强制切回 Yahoo 标准收件箱。`
+            : '',
+        });
 
         const payload = getVerificationPollPayload(step, state, {
           ...cleanPollOverrides,
@@ -630,7 +690,11 @@
           lastError = err;
           await addLog(`步骤 ${step}：${err.message}`, 'warn');
           if (round < maxRounds) {
-            await addLog(`步骤 ${step}：将重新发送验证码后重试（${round + 1}/${maxRounds}）...`, 'warn');
+            if (skipAuthPageResendForYahoo) {
+              await addLog(`步骤 ${step}：下一轮继续回 Yahoo 收件箱刷新，不在认证页点击重新发送（${round + 1}/${maxRounds}）...`, 'warn');
+            } else {
+              await addLog(`步骤 ${step}：将重新发送验证码后重试（${round + 1}/${maxRounds}）...`, 'warn');
+            }
           }
         }
       }
@@ -671,7 +735,8 @@
         return false;
       }
 
-      const targetUrl = String(mail?.url || 'https://mail.yahoo.com/n/inbox/all').trim() || 'https://mail.yahoo.com/n/inbox/all';
+      const targetUrl = String(mail?.url || 'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX').trim()
+        || 'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX';
       await addLog(`步骤 ${step}：验证码被拒绝后，先回到 Yahoo 收件箱页并刷新，再重新读取新验证码。`, 'warn');
       await reuseOrCreateTab(mail.source, targetUrl, {
         inject: mail.inject,

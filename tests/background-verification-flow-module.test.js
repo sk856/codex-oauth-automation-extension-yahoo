@@ -15,4 +15,5 @@ test('verification flow module exposes a factory', () => {
 
   assert.equal(typeof api?.createVerificationFlowHelpers, 'function');
   assert.match(source, /async function reopenYahooInboxForRetry\(step, mail\)/);
+  assert.match(source, /async function ensureYahooInboxBeforePolling\(step, mail, options = \{\}\)/);
 });
