@@ -487,27 +487,62 @@
     }
 
     async function reuseOrCreateTab(source, url, options = {}) {
-      const alive = await isTabAlive(source);
-      if (alive) {
-        const tabId = await getTabId(source);
-        await closeConflictingTabsForSource(source, url, { excludeTabIds: [tabId] });
-        const currentTab = await chrome.tabs.get(tabId);
-        const sameUrl = currentTab.url === url;
-        const shouldReloadOnReuse = sameUrl && options.reloadIfSameUrl;
+      const tabId = await getTabId(source);
 
-        const registry = await getTabRegistry();
-        if (sameUrl) {
-          await chrome.tabs.update(tabId, { active: true });
-          if (shouldReloadOnReuse) {
-            if (registry[source]) registry[source].ready = false;
-            await setState({ tabRegistry: registry });
-            await chrome.tabs.reload(tabId);
-            await waitForTabUpdateComplete(tabId);
+      if (tabId) {
+        try {
+          const currentTab = await chrome.tabs.get(tabId);
+
+          if (!currentTab) {
+            console.warn(LOG_PREFIX, `[reuseOrCreateTab] Tab ${tabId} for ${source} no longer exists, creating new tab`);
+            await closeConflictingTabsForSource(source, url);
+            return await createNewTabForSource(source, url, options);
           }
 
+          await closeConflictingTabsForSource(source, url, { excludeTabIds: [tabId] });
+          const sameUrl = currentTab.url === url;
+          const shouldReloadOnReuse = sameUrl && options.reloadIfSameUrl;
+
+          const registry = await getTabRegistry();
+          if (sameUrl) {
+            await chrome.tabs.update(tabId, { active: true });
+            if (shouldReloadOnReuse) {
+              if (registry[source]) registry[source].ready = false;
+              await setState({ tabRegistry: registry });
+              await chrome.tabs.reload(tabId);
+              await waitForTabUpdateComplete(tabId);
+            }
+
+            if (options.inject) {
+              if (registry[source]) registry[source].ready = false;
+              await setState({ tabRegistry: registry });
+              if (options.injectSource) {
+                await chrome.scripting.executeScript({
+                  target: { tabId },
+                  func: (injectedSource) => {
+                    window.__MULTIPAGE_SOURCE = injectedSource;
+                  },
+                  args: [options.injectSource],
+                });
+              }
+              await chrome.scripting.executeScript({
+                target: { tabId },
+                files: options.inject,
+              });
+              await sleepOrStop(500);
+            }
+
+            await rememberSourceLastUrl(source, url);
+            return tabId;
+          }
+
+          if (registry[source]) registry[source].ready = false;
+          await setState({ tabRegistry: registry });
+          await chrome.tabs.update(tabId, { url, active: true });
+
+          await waitForTabUpdateComplete(tabId);
+
           if (options.inject) {
-            if (registry[source]) registry[source].ready = false;
-            await setState({ tabRegistry: registry });
             if (options.injectSource) {
               await chrome.scripting.executeScript({
                 target: { tabId },
@@ -521,40 +556,22 @@
               target: { tabId },
               files: options.inject,
             });
-            await sleepOrStop(500);
           }
 
+          await sleepOrStop(500);
           await rememberSourceLastUrl(source, url);
           return tabId;
+        } catch (error) {
+          console.warn(LOG_PREFIX, `[reuseOrCreateTab] Failed to reuse tab ${tabId} for ${source}: ${error.message}, creating new tab`);
+          await closeConflictingTabsForSource(source, url);
+          return await createNewTabForSource(source, url, options);
         }
-
-        if (registry[source]) registry[source].ready = false;
-        await setState({ tabRegistry: registry });
-        await chrome.tabs.update(tabId, { url, active: true });
-
-        await waitForTabUpdateComplete(tabId);
-
-        if (options.inject) {
-          if (options.injectSource) {
-            await chrome.scripting.executeScript({
-              target: { tabId },
-              func: (injectedSource) => {
-                window.__MULTIPAGE_SOURCE = injectedSource;
-              },
-              args: [options.injectSource],
-            });
-          }
-          await chrome.scripting.executeScript({
-            target: { tabId },
-            files: options.inject,
-          });
-        }
-
-        await sleepOrStop(500);
-        await rememberSourceLastUrl(source, url);
-        return tabId;
       }
 
+      return await createNewTabForSource(source, url, options);
+    }
+
+    async function createNewTabForSource(source, url, options = {}) {
       await closeConflictingTabsForSource(source, url);
       const tab = await chrome.tabs.create({ url, active: true });
 

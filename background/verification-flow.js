@@ -187,9 +187,22 @@
       const defaultStandardMaxAttempts = isYahooProvider ? 60 : 5;
       const mail2925MatchTargetEmail = is2925Provider
         && String(state?.mail2925Mode || '').trim().toLowerCase() === 'receive';
+
+      const get2925FilterTimestamp = (stepNum) => {
+        const requestedAt = stepNum === 4
+          ? (state.signupVerificationRequestedAt || state.step3CompletedAt)
+          : (state.loginVerificationRequestedAt || state.step7CompletedAt);
+
+        if (requestedAt && Number.isFinite(requestedAt)) {
+          return Math.max(0, requestedAt - 60000);
+        }
+
+        return Math.max(0, Date.now() - 300000);
+      };
+
       if (step === 4) {
         return {
-          filterAfterTimestamp: is2925Provider ? 0 : getHotmailVerificationRequestTimestamp(4, state),
+          filterAfterTimestamp: is2925Provider ? get2925FilterTimestamp(4) : getHotmailVerificationRequestTimestamp(4, state),
           senderFilters: ['openai', 'noreply', 'verify', 'auth', 'duckduckgo', 'forward'],
           subjectFilters: ['verify', 'verification', 'code', '验证码', 'confirm'],
           targetEmail: state.email,
@@ -202,7 +215,7 @@
       }
 
       return {
-        filterAfterTimestamp: is2925Provider ? 0 : getHotmailVerificationRequestTimestamp(8, state),
+        filterAfterTimestamp: is2925Provider ? get2925FilterTimestamp(8) : getHotmailVerificationRequestTimestamp(8, state),
         senderFilters: ['openai', 'noreply', 'verify', 'auth', 'chatgpt', 'duckduckgo', 'forward'],
         subjectFilters: ['verify', 'verification', 'code', '验证码', 'confirm', 'login'],
         targetEmail: String(state?.step8VerificationTargetEmail || '').trim() || state.email,
@@ -478,7 +491,7 @@
         return;
       }
 
-      Promise.resolve().then(async () => {
+      const cleanupPromise = Promise.resolve().then(async () => {
         try {
           await sendToMailContentScriptResilient(
             mail,
@@ -494,9 +507,21 @@
               maxRecoveryAttempts: 1,
             }
           );
-        } catch (_) {
-          // Best-effort cleanup only.
+          await addLog(`步骤 ${step}：后台清理任务完成`, 'info');
+        } catch (err) {
+          await addLog(`步骤 ${step}：后台清理任务失败（非致命）：${err.message}`, 'warn');
         }
+      });
+
+      // 设置超时保护，防止清理任务无限期挂起
+      const cleanupTimeout = setTimeout(() => {
+        addLog(`步骤 ${step}：后台清理任务超时（30秒），已放弃等待`, 'warn').catch(() => {});
+      }, 30000);
+
+      cleanupPromise.finally(() => {
+        clearTimeout(cleanupTimeout);
+      }).catch(() => {
+        // 防止未处理的 Promise rejection
       });
     }
 
@@ -587,22 +612,59 @@
 
       await addLog(`Yahoo：检测到页面需要重开，准备关闭旧标签并重新打开 ${targetUrl}`, 'warn');
 
+      let oldTabClosed = false;
       try {
         if (typeof isTabAlive === 'function' && await isTabAlive(mail.source)) {
           const existingTabId = await getTabId(mail.source);
           if (Number.isInteger(existingTabId)) {
-            await chrome.tabs.remove(existingTabId).catch(() => {});
-            await new Promise((resolve) => setTimeout(resolve, 400));
+            try {
+              await chrome.tabs.remove(existingTabId);
+              oldTabClosed = true;
+              await addLog(`Yahoo：已关闭旧标签页 tabId=${existingTabId}`, 'info');
+            } catch (removeErr) {
+              await addLog(`Yahoo：关闭旧标签页失败：${removeErr?.message || removeErr}，可能已被用户关闭`, 'warn');
+            }
+            await sleepWithStop(400);
           }
         }
-      } catch {}
+      } catch (err) {
+        await addLog(`Yahoo：检查旧标签页状态时出错：${err?.message || err}，将继续创建新标签页`, 'warn');
+      }
 
       await reuseOrCreateTab(mail.source, targetUrl, {
         inject: mail.inject,
         injectSource: mail.injectSource,
       });
+<<<<<<< Updated upstream
       await new Promise((resolve) => setTimeout(resolve, 1800));
       await assertYahooMailTabAvailable(step, mail, '标签页重开后');
+=======
+
+      if (!Number.isInteger(newTabId)) {
+        throw new Error(`Yahoo：重开标签页失败，未能获取有效的标签页 ID`);
+      }
+
+      await addLog(`Yahoo：新标签页已创建 tabId=${newTabId}，等待页面加载...`, 'info');
+      await sleepWithStop(2500);
+      await assertYahooMailTabAvailable(step, mail, '标签页重开后');
+
+      if (typeof ensureContentScriptReadyOnTab === 'function') {
+        await addLog(`Yahoo：标签页重开后，等待内容脚本就绪...`, 'info');
+        try {
+          await ensureContentScriptReadyOnTab(mail.source, newTabId, {
+            inject: mail.inject,
+            injectSource: mail.injectSource,
+            timeoutMs: 30000,
+            retryDelayMs: 800,
+            logMessage: `步骤 ${step}：Yahoo 收件箱标签页重开后内容脚本仍在加载，正在等待就绪...`,
+          });
+          await addLog(`Yahoo：标签页重开后内容脚本已就绪，可以继续检查顶部邮件。`, 'info');
+        } catch (err) {
+          await addLog(`Yahoo：标签页重开后内容脚本就绪检查失败：${err?.message || err}，将继续尝试检查顶部邮件。`, 'warn');
+        }
+      }
+
+>>>>>>> Stashed changes
       return true;
     }
 
@@ -734,8 +796,9 @@
         });
 
         let refreshesThisCycle = 0;
+        const maxCycleRefreshes = Math.min(refreshesBeforeResend, maxPageRefreshes - totalPageRefreshes);
 
-        while (true) {
+        while (refreshesThisCycle < maxCycleRefreshes && totalPageRefreshes < maxPageRefreshes) {
           throwIfStopped();
           const payload = getVerificationPollPayload(step, state, {
             ...payloadOverrides,
@@ -750,7 +813,7 @@
             previousAcceptedEmailTimestamp,
             yahooFreshnessSkewMs: Math.max(refreshIntervalMs * 2, 180000),
           });
-          await addLog(`步骤 ${step}：准备检查 Yahoo 顶部邮件 cycle=${resendCycle} cycleRefresh=${refreshesThisCycle}/${refreshesBeforeResend} totalRefresh=${totalPageRefreshes}/${maxPageRefreshes} excludedCodes=${[...rejectedCodes].join(',') || '(none)'}`, 'info');
+          await addLog(`步骤 ${step}：准备检查 Yahoo 顶部邮件 cycle=${resendCycle} cycleRefresh=${refreshesThisCycle}/${maxCycleRefreshes} totalRefresh=${totalPageRefreshes}/${maxPageRefreshes} excludedCodes=${[...rejectedCodes].join(',') || '(none)'}`, 'info');
 
           const timedPoll = await applyMailPollingTimeBudget(
             step,
@@ -818,29 +881,27 @@
           await addLog(`步骤 ${step}：Yahoo 顶部邮件本次未命中，原因：${result?.reason || 'unknown'}`, 'warn');
           lastError = new Error(result?.reason || `步骤 ${step}：Yahoo 顶部邮件未读取到新的验证码。`);
 
-          if (totalPageRefreshes >= maxPageRefreshes) {
-            break;
-          }
-
-          if (refreshesThisCycle >= refreshesBeforeResend) {
-            await addLog(`步骤 ${step}：连续 ${refreshesBeforeResend} 次前台刷新仍未命中顶部验证码，返回认证页重新获取验证码。`, 'warn');
-            break;
-          }
-
           refreshesThisCycle += 1;
           totalPageRefreshes += 1;
-          await addLog(`步骤 ${step}：保持 Yahoo 收件箱在前台，${Math.round(refreshIntervalMs / 1000)} 秒后执行第 ${totalPageRefreshes}/${maxPageRefreshes} 次页面刷新并再次检查顶部邮件。`, 'warn');
-          await sleepWithStop(refreshIntervalMs);
-          const refreshed = await ensureYahooInboxBeforePolling(step, mail, {
-            logMessage: `步骤 ${step}：正在执行 Yahoo 收件箱前台刷新 cycle=${resendCycle} cycleRefresh=${refreshesThisCycle}/${refreshesBeforeResend} totalRefresh=${totalPageRefreshes}/${maxPageRefreshes}`,
-            logLevel: 'warn',
-            waitMs: 2500,
-          });
-          if (!refreshed) {
-            await addLog(`步骤 ${step}：Yahoo 收件箱前台刷新未能通过标签页导航执行，继续在当前邮箱页直接检查顶部邮件。`, 'warn');
-          } else {
-            await addLog(`步骤 ${step}：Yahoo 收件箱前台刷新已触发 cycle=${resendCycle} cycleRefresh=${refreshesThisCycle}/${refreshesBeforeResend} totalRefresh=${totalPageRefreshes}/${maxPageRefreshes}`, 'warn');
+
+          if (refreshesThisCycle < maxCycleRefreshes && totalPageRefreshes < maxPageRefreshes) {
+            await addLog(`步骤 ${step}：保持 Yahoo 收件箱在前台，${Math.round(refreshIntervalMs / 1000)} 秒后执行第 ${totalPageRefreshes}/${maxPageRefreshes} 次页面刷新并再次检查顶部邮件。`, 'warn');
+            await sleepWithStop(refreshIntervalMs);
+            const refreshed = await ensureYahooInboxBeforePolling(step, mail, {
+              logMessage: `步骤 ${step}：正在执行 Yahoo 收件箱前台刷新 cycle=${resendCycle} cycleRefresh=${refreshesThisCycle}/${maxCycleRefreshes} totalRefresh=${totalPageRefreshes}/${maxPageRefreshes}`,
+              logLevel: 'warn',
+              waitMs: 2500,
+            });
+            if (!refreshed) {
+              await addLog(`步骤 ${step}：Yahoo 收件箱前台刷新未能通过标签页导航执行，继续在当前邮箱页直接检查顶部邮件。`, 'warn');
+            } else {
+              await addLog(`步骤 ${step}：Yahoo 收件箱前台刷新已触发 cycle=${resendCycle} cycleRefresh=${refreshesThisCycle}/${maxCycleRefreshes} totalRefresh=${totalPageRefreshes}/${maxPageRefreshes}`, 'warn');
+            }
           }
+        }
+
+        if (refreshesThisCycle >= maxCycleRefreshes) {
+          await addLog(`步骤 ${step}：连续 ${refreshesThisCycle} 次前台刷新仍未命中顶部验证码，返回认证页重新获取验证码。`, 'warn');
         }
       }
 
@@ -901,7 +962,10 @@
           }
         }
 
-        while (true) {
+        const maxCycleRefreshes = Math.max(10, Math.ceil(resendIntervalMs / 3000) * 2);
+        let cycleRefreshCount = 0;
+        while (cycleRefreshCount < maxCycleRefreshes) {
+          cycleRefreshCount++;
           throwIfStopped();
           await ensureYahooInboxBeforePolling(step, mail, {
             logMessage: mail?.provider === 'yahoo'
@@ -994,6 +1058,10 @@
             await addLog(`步骤 ${step}：已到重新获取验证码的轮次，准备进入第 ${round + 1}/${maxRounds} 轮...`, 'warn');
           }
           break;
+        }
+
+        if (cycleRefreshCount >= maxCycleRefreshes) {
+          await addLog(`步骤 ${step}：当前轮次已达到最大刷新次数 (${maxCycleRefreshes})，退出循环。`, 'warn');
         }
       }
 
@@ -1355,7 +1423,11 @@
       // 最後一次重發的時間戳
       let lastResendAt = Number(options.lastResendAt) || 0;
 
-      const updateFilterAfterTimestampForVerificationStep = async (_requestedAt) => {
+      const updateFilterAfterTimestampForVerificationStep = async (requestedAt) => {
+        if (requestedAt && typeof requestedAt === 'number' && requestedAt > 0) {
+          nextFilterAfterTimestamp = requestedAt;
+          await addLog(`步骤 ${step}：更新时间过滤戳为 ${requestedAt}（${new Date(requestedAt).toISOString()}）`, 'info');
+        }
         return nextFilterAfterTimestamp;
       };
 

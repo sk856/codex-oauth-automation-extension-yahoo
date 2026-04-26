@@ -301,13 +301,15 @@ async function ensureOnYahooInbox() {
       const rect = inboxLink.getBoundingClientRect();
       const clickX = Math.round(rect.left + Math.max(6, Math.min(rect.width / 2, Math.max(rect.width - 6, 6))));
       const clickY = Math.round(rect.top + Math.max(6, Math.min(rect.height / 2, Math.max(rect.height - 6, 6))));
-      log(`Yahoo：第 ${attempt} 次尝试点击站内“收件箱”入口回到 inbox tag=${inboxLink.tagName || 'unknown'} pos=${clickX},${clickY}`, 'info');
+      log(`Yahoo：第 ${attempt} 次尝试点击站内”收件箱”入口回到 inbox tag=${inboxLink.tagName || 'unknown'} pos=${clickX},${clickY}`, 'info');
       try {
         dispatchHoverSequence(inboxLink, clickX, clickY);
         await sleep(120);
         dispatchClickSequence(inboxLink, clickX, clickY);
         if (typeof inboxLink.click === 'function') inboxLink.click();
-      } catch {}
+      } catch (err) {
+        log(`Yahoo：收件箱链接点击失败 attempt=${attempt} error=${err?.message || String(err)}`, 'warn');
+      }
       await sleep(1200);
       if (await waitForYahooInboxReady(5000)) {
         log(`Yahoo：已在当前页内成功切回收件箱，第 ${attempt} 次尝试完成`, 'ok');
@@ -347,7 +349,11 @@ async function ensureOnYahooSettings() {
   });
 
   if (settingsLink) {
-    try { settingsLink.click?.(); } catch {}
+    try {
+      settingsLink.click?.();
+    } catch (err) {
+      log(`Yahoo：设置链接点击失败 error=${err?.message || String(err)}`, 'warn');
+    }
     await sleep(1200);
     if (isYahooSettingsPage(location.href)) {
       log(`Yahoo：点击设置入口后已进入设置页 href=${location.href}`, 'info');
@@ -565,7 +571,9 @@ async function refreshYahooInboxList(attempt) {
       dispatchClickSequence(inboxBtn, clickX, clickY);
       try {
         if (typeof inboxBtn.click === 'function') inboxBtn.click();
-      } catch {}
+      } catch (err) {
+        log(`Yahoo：收件箱按钮点击失败 error=${err?.message || String(err)}`, 'warn');
+      }
       await sleep(1000);
       if (isYahooInboxListVisible()) return true;
     }
@@ -713,16 +721,25 @@ function rowMatchesFilters(text, payload) {
   return senderMatch || subjectMatch;
 }
 
+// 预编译正则表达式以提升性能
+const YAHOO_FINGERPRINT_PATTERNS = [
+  /\b\d{1,3}\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?)\s+ago\b/gi,
+  /\b(?:just now|today|yesterday)\b/gi,
+  /\d{1,3}\s*(?:秒|分钟|分|小时|天)前/g,
+  /(?:今天|昨天)\s*/g,
+  /(?:上午|下午)?\s*\d{1,2}:\d{2}(?:\s*(?:am|pm))?/gi,
+  /\s+/g
+];
+
 function normalizeYahooFingerprintText(value) {
-  return normalizeText(String(value || ''))
-    .replace(/\b\d{1,3}\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?)\s+ago\b/gi, ' ')
-    .replace(/\b(?:just now|today|yesterday)\b/gi, ' ')
-    .replace(/\d{1,3}\s*(?:秒|分钟|分|小时|天)前/g, ' ')
-    .replace(/(?:今天|昨天)\s*/g, ' ')
-    .replace(/(?:上午|下午)?\s*\d{1,2}:\d{2}(?:\s*(?:am|pm))?/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 240);
+  let text = normalizeText(String(value || ''));
+
+  // 使用预编译的正则表达式批量替换
+  for (const pattern of YAHOO_FINGERPRINT_PATTERNS) {
+    text = text.replace(pattern, ' ');
+  }
+
+  return text.trim().slice(0, 240);
 }
 
 function buildYahooTopMessageFingerprint(row, rowText, rowCode, rowTimestamp) {
@@ -894,7 +911,9 @@ async function returnToYahooInboxListFromMessageView() {
       if (isYahooInboxListVisible()) {
         return true;
       }
-    } catch {}
+    } catch (err) {
+      log(`Yahoo：history.back() 失败 error=${err?.message || String(err)}`, 'warn');
+    }
   }
 
   return false;
