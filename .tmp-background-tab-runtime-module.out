@@ -1,0 +1,10 @@
+✔ background imports tab runtime module (2.198ms)
+✔ tab runtime module exposes a factory (1.1048ms)
+✔ tab runtime caps per-attempt response timeout to the remaining resilient timeout budget (2.2461ms)
+✔ tab runtime waitForTabComplete waits until tab status becomes complete (14.8613ms)
+[test] [sendTabMessageWithTimeout] dispatch yahoo-mail YAHOO_CHECK_TOP_MESSAGE step=4 tab=5, timeout=30000ms
+[test] [sendTabMessageWithTimeout] rejection yahoo-mail YAHOO_CHECK_TOP_MESSAGE step=4 tab=5 after 0ms: Receiving end does not exist.
+✔ tab runtime waitForTabComplete aborts promptly when stop is requested (15.5695ms)
+✔ tab runtime logs mailbox message dispatch and response summary for yahoo recovery diagnostics (0.7034ms)
+[test] Command queued for yahoo-mail (waiting for ready)
+[test] Command queued for yahoo-mail (waiting for ready)

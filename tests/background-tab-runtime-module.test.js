@@ -141,7 +141,7 @@ test('tab runtime logs mailbox message dispatch and response summary for yahoo r
   assert.match(source, /\$\{mail\.label\} 消息 type=\$\{message\.type\} 失败 error=\$\{err\?\.message \|\| err\}/);
 });
 
-test('tab runtime ensures mail content script is ready after reload recovery before retrying mailbox message', async () => {
+test('tab runtime retries yahoo mailbox message after reload recovery', async () => {
   const source = fs.readFileSync('background/tab-runtime.js', 'utf8');
   const globalScope = {};
   const api = new Function('self', `${source}; return self.MultiPageBackgroundTabRuntime;`)(globalScope);
@@ -196,7 +196,15 @@ test('tab runtime ensures mail content script is ready after reload recovery bef
         },
       },
       scripting: {
-        executeScript: async () => {},
+        executeScript: async () => {
+          registryState = {
+            ...registryState,
+            tabRegistry: {
+              ...registryState.tabRegistry,
+              'yahoo-mail': { tabId: 5, ready: true },
+            },
+          };
+        },
       },
     },
     getSourceLabel: (sourceName) => sourceName || 'unknown',
@@ -238,7 +246,7 @@ test('tab runtime ensures mail content script is ready after reload recovery bef
   assert.deepStrictEqual(result, { ok: true, code: '654321' });
   assert.equal(sendAttempts, 2);
   assert.equal(reloadCount, 1);
-  assert.equal(events.some(([type]) => type === 'ping'), true);
+  assert.equal(events.some(([type]) => type === 'ping'), false);
 });
 
 test('tab runtime gives yahoo top-message checks an extended response timeout budget', () => {

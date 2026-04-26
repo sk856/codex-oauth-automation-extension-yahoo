@@ -1,9 +1,6 @@
 ﻿(function attachBackgroundVerificationFlow(root, factory) {
   root.MultiPageBackgroundVerificationFlow = factory();
 })(typeof self !== 'undefined' ? self : globalThis, function createBackgroundVerificationFlowModule() {
-  /**
-   * 創建並返回驗證碼流程相關的輔助函數集合
-   */
   function createVerificationFlowHelpers(deps = {}) {
     const {
       addLog,
@@ -35,30 +32,18 @@
       VERIFICATION_POLL_MAX_ROUNDS,
     } = deps;
 
-    /**
-     * 取得目前步驟對應的儲存鍵名 (註冊/登入驗證碼)
-     */
     function getVerificationCodeStateKey(step) {
       return step === 4 ? 'lastSignupCode' : 'lastLoginCode';
     }
 
-    /**
-     * 取得目前步驟的顯示標籤
-     */
     function getVerificationCodeLabel(step) {
       return step === 4 ? '注册' : '登录';
     }
 
-    /**
-     * 取得儲存「驗證碼重發次數」的狀態鍵名
-     */
     function getVerificationResendStateKey() {
       return 'verificationResendCount';
     }
 
-    /**
-     * 正規化驗證碼重發次數，確保其在 0~20 之間
-     */
     function normalizeVerificationResendCount(value, fallback = 0) {
       const numeric = Number(value);
       if (!Number.isFinite(numeric)) {
@@ -68,9 +53,6 @@
       return Math.min(20, Math.max(0, Math.floor(numeric)));
     }
 
-    /**
-     * 取得舊版相容的預設驗證碼重發次數
-     */
     function getLegacyVerificationResendCountDefault(step, options = {}) {
       const requestFreshCodeFirst = Boolean(options.requestFreshCodeFirst);
       const legacyMaxRounds = Math.max(1, Math.floor(Number(VERIFICATION_POLL_MAX_ROUNDS) || 1));
@@ -80,9 +62,6 @@
       return Math.max(0, legacyMaxRounds - 1);
     }
 
-    /**
-     * 取得設定中允許的驗證碼重發次數
-     */
     function getConfiguredVerificationResendCount(step, state, options = {}) {
       const stateKey = getVerificationResendStateKey(step);
       const configuredValue = state?.[stateKey] !== undefined
@@ -94,9 +73,6 @@
       );
     }
 
-    /**
-     * 決定最大允許的重新發送請求次數
-     */
     function resolveMaxResendRequests(pollOverrides = {}) {
       if (pollOverrides.maxResendRequests !== undefined) {
         return normalizeVerificationResendCount(pollOverrides.maxResendRequests, 0);
@@ -110,9 +86,6 @@
       return Math.max(0, Math.floor(Number(VERIFICATION_POLL_MAX_ROUNDS) || 1) - 1);
     }
 
-    /**
-     * 在自定義郵箱模式下，確認是否跳過自動驗證流程（等待使用者手動輸入）
-     */
     async function confirmCustomVerificationStepBypass(step) {
       const verificationLabel = getVerificationCodeLabel(step);
       await addLog(`步骤 ${step}：当前为自定义邮箱模式，请手动在页面中输入${verificationLabel}验证码并进入下一页面。`, 'warn');
@@ -180,9 +153,7 @@
     }
 
     function getVerificationPollPayload(step, state, overrides = {}) {
-      // 判斷當前提供商是否為 2925
       const is2925Provider = state?.mailProvider === '2925';
-      // 判斷當前提供商是否為 Yahoo
       const isYahooProvider = state?.mailProvider === 'yahoo';
       const defaultStandardMaxAttempts = isYahooProvider ? 60 : 5;
       const mail2925MatchTargetEmail = is2925Provider
@@ -227,9 +198,6 @@
       };
     }
 
-    /**
-     * 取得當前步驟剩餘的可用時間預算（毫秒）
-     */
     async function getRemainingTimeBudgetMs(step, options = {}, actionLabel = '') {
       const resolver = typeof options.getRemainingTimeMs === 'function'
         ? options.getRemainingTimeMs
@@ -247,9 +215,6 @@
       return Math.max(0, Math.floor(numeric));
     }
 
-    /**
-     * 根據剩餘時間計算內容腳本請求的超時時間
-     */
     async function getResponseTimeoutMsForStep(step, options = {}, fallbackMs = 30000, actionLabel = '') {
       const remainingMs = await getRemainingTimeBudgetMs(step, options, actionLabel);
       if (remainingMs === null) {
@@ -259,32 +224,21 @@
       return Math.max(1000, Math.min(Math.max(1000, Number(fallbackMs) || 1000), remainingMs));
     }
 
-    /**
-     * 根據時間預算動態調整信箱輪詢的次數與超時設定
-     */
     async function applyMailPollingTimeBudget(step, payload, options = {}, actionLabel = '') {
-      // 複製一份 payload 準備覆寫
       const nextPayload = { ...payload };
-      // 取得輪詢間隔（至少 1 毫秒）
       const intervalMs = Math.max(1, Number(nextPayload.intervalMs) || 3000);
-      // 取得基礎最大嘗試次數
       const baseMaxAttempts = Math.max(1, Number(nextPayload.maxAttempts) || 1);
-      // 是否禁用時間預算上限
       const disableTimeBudgetCap = Boolean(options.disableTimeBudgetCap);
-      // 取得剩餘的可用時間預算（毫秒）
       const remainingMs = await getRemainingTimeBudgetMs(step, options, actionLabel);
 
       if (!disableTimeBudgetCap && remainingMs !== null) {
-        // 如果有時間預算限制，重新計算最大允許的輪詢次數
         nextPayload.maxAttempts = Math.max(
           1,
           Math.min(baseMaxAttempts, Math.floor(Math.max(0, remainingMs - 1000) / intervalMs) + 1)
         );
       }
 
-      // 預設的回應超時時間（保留 25 秒緩衝）
       const defaultResponseTimeoutMs = Math.max(45000, nextPayload.maxAttempts * intervalMs + 25000);
-      // 最終決定的回應超時時間
       const responseTimeoutMs = disableTimeBudgetCap || remainingMs === null
         ? defaultResponseTimeoutMs
         : Math.max(1000, Math.min(defaultResponseTimeoutMs, remainingMs));
@@ -421,9 +375,6 @@
       return requestedAt;
     }
 
-    /**
-     * 判斷是否需要在輪詢 2925 郵箱前先清空歷史郵件
-     */
     function shouldPreclear2925Mailbox(step, mail, options = {}) {
       if (mail?.provider !== '2925' || (step !== 4 && step !== 8)) {
         return false;
@@ -432,9 +383,6 @@
       return !(Number(options.filterAfterTimestamp) > 0);
     }
 
-    /**
-     * 輪詢前清空 2925 郵箱，避免讀到舊驗證碼
-     */
     async function clear2925MailboxBeforePolling(step, mail, options = {}) {
       if (!shouldPreclear2925Mailbox(step, mail, options)) {
         return;
@@ -483,9 +431,6 @@
       }
     }
 
-    /**
-     * 在驗證碼提交成功後，觸發清理 2925 郵箱的任務
-     */
     function triggerPostSuccessMailboxCleanup(step, mail) {
       if (mail?.provider !== '2925') {
         return;
@@ -525,9 +470,6 @@
       });
     }
 
-    /**
-     * 從錯誤訊息中解析出 Yahoo 郵箱需要重新打開的網址
-     */
     function parseYahooReopenRequirement(error) {
       const message = String(error?.message || error || '');
       const match = message.match(/YAHOO_(?:INBOX|SETTINGS)_REOPEN_REQUIRED::(https?:\/\/\S+)/i);
@@ -631,14 +573,10 @@
         await addLog(`Yahoo：检查旧标签页状态时出错：${err?.message || err}，将继续创建新标签页`, 'warn');
       }
 
-      await reuseOrCreateTab(mail.source, targetUrl, {
+      const newTabId = await reuseOrCreateTab(mail.source, targetUrl, {
         inject: mail.inject,
         injectSource: mail.injectSource,
       });
-<<<<<<< Updated upstream
-      await new Promise((resolve) => setTimeout(resolve, 1800));
-      await assertYahooMailTabAvailable(step, mail, '标签页重开后');
-=======
 
       if (!Number.isInteger(newTabId)) {
         throw new Error(`Yahoo：重开标签页失败，未能获取有效的标签页 ID`);
@@ -664,13 +602,9 @@
         }
       }
 
->>>>>>> Stashed changes
       return true;
     }
 
-    /**
-     * 在輪詢前確保 Yahoo 處於收件匣頁面
-     */
     async function ensureYahooInboxBeforePolling(step, mail, options = {}) {
       const effectiveProvider = inferMailProvider(mail);
       if (effectiveProvider !== 'yahoo') {
@@ -697,6 +631,22 @@
       const logLevel = options.logLevel || 'info';
       const snapshotBefore = await getYahooMailTabSnapshot(normalizedMail);
       const hasReusableTab = snapshotBefore.alive && Number.isInteger(snapshotBefore.tabId);
+
+      if (hasReusableTab && typeof chrome?.tabs?.get === 'function') {
+        try {
+          const currentTab = await chrome.tabs.get(snapshotBefore.tabId);
+          const currentUrl = String(currentTab?.url || '').trim();
+          if (currentUrl && currentUrl.includes('/n/inbox')) {
+            await addLog(`步骤 ${step}：Yahoo 收件箱标签页已在目标 URL，跳过重复导航 tabId=${snapshotBefore.tabId}`, 'info');
+            if (waitMs > 0) {
+              await sleepWithStop(waitMs);
+            }
+            return true;
+          }
+        } catch (err) {
+          await addLog(`步骤 ${step}：检查 Yahoo 标签页当前 URL 失败：${err?.message || err}，将继续强制导航。`, 'warn');
+        }
+      }
 
       if (typeof reuseOrCreateTab === 'function') {
         if (logMessage) {
@@ -840,15 +790,14 @@
                 },
               },
               {
-                timeoutMs: timedPoll.timeoutMs,
+                timeoutMs: Math.min(timedPoll.timeoutMs, 30000),
                 maxRecoveryAttempts: 2,
-                responseTimeoutMs: timedPoll.responseTimeoutMs,
+                responseTimeoutMs: Math.min(timedPoll.responseTimeoutMs, 30000),
               }
             );
           } catch (err) {
             if (await reopenYahooMailTabIfNeeded(step, mail, err)) {
-              await addLog(`步骤 ${step}：Yahoo 当前不在收件箱页，已强制切回标准收件箱，准备重新检查顶部邮件。`, 'warn');
-              await sleepWithStop(2500);
+              await addLog(`步骤 ${step}：Yahoo 当前不在收件箱页，已强制切回标准收件箱并等待内容脚本就绪，准备重新检查顶部邮件。`, 'warn');
               continue;
             }
             throw err;
@@ -857,8 +806,7 @@
           if (result && result.error) {
             const resultError = new Error(result.error);
             if (await reopenYahooMailTabIfNeeded(step, mail, resultError)) {
-              await addLog(`步骤 ${step}：Yahoo 顶部检查返回“需重开收件箱”，已强制切回标准收件箱，准备重新检查顶部邮件。`, 'warn');
-              await sleepWithStop(2500);
+              await addLog(`步骤 ${step}：Yahoo 顶部检查返回”需重开收件箱”，已强制切回标准收件箱并等待内容脚本就绪，准备重新检查顶部邮件。`, 'warn');
               continue;
             }
             throw resultError;
@@ -915,7 +863,6 @@
       }
 
       const stateKey = getVerificationCodeStateKey(step);
-      // 儲存已經被拒絕或排除的驗證碼集合
       const rejectedCodes = new Set();
       if (state[stateKey]) {
         rejectedCodes.add(state[stateKey]);
@@ -936,18 +883,12 @@
         ? pollOverrides.onResendRequestedAt
         : null;
       let lastError = null;
-      // 時間戳過濾條件，只處理此時間之後的郵件
       let filterAfterTimestamp = payloadOverrides.filterAfterTimestamp ?? getVerificationPollPayload(step, state).filterAfterTimestamp;
-      // 最大允許的重發請求次數
       const maxResendRequests = resolveMaxResendRequests(pollOverrides);
-      // 總輪詢輪次（重發次數 + 1）
       const totalRounds = maxResendRequests + 1;
       const maxRounds = totalRounds;
-      // 重發間隔時間（毫秒）
       const resendIntervalMs = Math.max(0, Number(pollOverrides.resendIntervalMs) || 0);
-      // 最後一次重發的時間戳
       let lastResendAt = Number(pollOverrides.lastResendAt) || 0;
-      // 已經使用的重發次數
       let usedResendRequests = 0;
       for (let round = 1; round <= totalRounds; round++) {
         throwIfStopped();
@@ -1068,9 +1009,6 @@
       throw lastError || new Error(`步骤 ${step}：无法获取新的${getVerificationCodeLabel(step)}验证码。`);
     }
 
-    /**
-     * 主要的輪詢新驗證碼邏輯（會根據不同提供商呼叫對應的分支）
-     */
     async function pollFreshVerificationCode(step, state, mail, pollOverrides = {}) {
       mail = withResolvedMailProvider(mail, state);
       const {
@@ -1118,9 +1056,7 @@
         return pollFreshVerificationCodeWithResendInterval(step, state, mail, pollOverrides);
       }
 
-      // 取得目前步驟的驗證碼儲存鍵名
       const stateKey = getVerificationCodeStateKey(step);
-      // 儲存已經被拒絕或排除的驗證碼集合
       const rejectedCodes = new Set();
       if (state[stateKey]) {
         rejectedCodes.add(state[stateKey]);
@@ -1129,15 +1065,10 @@
         if (code) rejectedCodes.add(code);
       }
 
-      // 紀錄最後一次發生的錯誤
       let lastError = null;
-      // 時間戳過濾條件，只處理此時間之後的郵件
       let filterAfterTimestamp = cleanPollOverrides.filterAfterTimestamp ?? getVerificationPollPayload(step, state).filterAfterTimestamp;
-      // 最大允許的重發請求次數
       const maxResendRequests = resolveMaxResendRequests(pollOverrides);
-      // 總輪詢輪次（重發次數 + 1）
       const maxRounds = maxResendRequests + 1;
-      // 已經使用的重發次數
       let usedResendRequests = 0;
 
       for (let round = 1; round <= maxRounds; round++) {
@@ -1229,9 +1160,6 @@
       throw lastError || new Error(`步骤 ${step}：无法获取新的${getVerificationCodeLabel(step)}验证码。`);
     }
 
-    /**
-     * 在認證頁面填寫並提交驗證碼
-     */
     async function submitVerificationCode(step, code, options = {}) {
       const signupTabId = await getTabId('signup-page');
       if (!signupTabId) {
@@ -1352,9 +1280,6 @@
       return result || {};
     }
 
-    /**
-     * 當驗證碼被拒絕時，將 Yahoo 重新導向收件匣以便再次重試
-     */
     async function reopenYahooInboxForRetry(step, mail) {
       mail = withResolvedMailProvider(mail);
       if (mail?.provider !== 'yahoo') {
@@ -1380,31 +1305,22 @@
       });
     }
 
-    /**
-     * 核心流程：整合輪詢、提交、重發及錯誤重試的完整驗證碼處理步驟
-     */
     async function resolveVerificationStep(step, state, mail, options = {}) {
       mail = withResolvedMailProvider(mail, state);
       const stateKey = getVerificationCodeStateKey(step);
-      // 已拒絕的驗證碼集合
       const rejectedCodes = new Set();
-      // 如果是 Hotmail，取得專屬的輪詢設定
       const hotmailPollConfig = mail.provider === HOTMAIL_PROVIDER
         ? getHotmailVerificationPollConfig(step)
         : null;
-      // 提交驗證碼前的鉤子函數
       const beforeSubmit = typeof options.beforeSubmit === 'function'
         ? options.beforeSubmit
         : null;
-      // 是否忽略上一次已儲存的驗證碼
       const ignorePersistedLastCode = Boolean(hotmailPollConfig?.ignorePersistedLastCode);
       if (state[stateKey] && !ignorePersistedLastCode && mail?.provider !== 'yahoo') {
         rejectedCodes.add(state[stateKey]);
       }
 
-      // 下一輪輪詢的時間戳過濾點
       let nextFilterAfterTimestamp = options.filterAfterTimestamp ?? null;
-      // 是否優先請求一封新的驗證碼
       const requestFreshCodeFirst = options.requestFreshCodeFirst !== undefined
         ? Boolean(options.requestFreshCodeFirst)
         : (hotmailPollConfig?.requestFreshCodeFirst ?? false);
@@ -1416,11 +1332,8 @@
           getLegacyVerificationResendCountDefault(step, { requestFreshCodeFirst })
         )
         : getConfiguredVerificationResendCount(step, state, { requestFreshCodeFirst });
-      // 提交驗證碼的最大嘗試次數
       const maxSubmitAttempts = 15;
-      // 重發間隔時間（毫秒）
       const resendIntervalMs = Math.max(0, Number(options.resendIntervalMs) || 0);
-      // 最後一次重發的時間戳
       let lastResendAt = Number(options.lastResendAt) || 0;
 
       const updateFilterAfterTimestampForVerificationStep = async (requestedAt) => {
@@ -1466,7 +1379,7 @@
             const delayMs = remainingMs === null
               ? initialDelayMs
               : Math.min(initialDelayMs, Math.max(0, remainingMs));
-            await addLog(`步骤 ${step}：等待 ${Math.round(initialDelayMs / 1000)} 秒，让 Hotmail 验證碼郵件先到達...`, 'info');
+            await addLog(`步骤 ${step}：等待 ${Math.round(initialDelayMs / 1000)} 秒，让 Hotmail 验证码邮件先到达...`, 'info');
             await sleepWithStop(delayMs);
           }
         }
@@ -1520,7 +1433,7 @@
             await addLog(`步骤 ${step}：验证码被页面拒绝：${submitResult.errorText || result.code}`, 'warn');
 
             if (attempt >= maxSubmitAttempts) {
-              throw new Error(`步骤 ${step}：验证码连续失败，已達到 ${maxSubmitAttempts} 次重試上限。`);
+              throw new Error(`步骤 ${step}：验证码连续失败，已达到 ${maxSubmitAttempts} 次重试上限。`);
             }
 
             if (mail?.provider === 'yahoo') {
@@ -1531,7 +1444,7 @@
             lastResendAt = await requestVerificationCodeResend(step, options);
             remainingAutomaticResendCount -= 1;
             await updateFilterAfterTimestampForVerificationStep(lastResendAt);
-            await addLog(`步骤 ${step}：提交失敗後已請求新驗證碼（${attempt + 1}/${maxSubmitAttempts}）...`, 'warn');
+            await addLog(`步骤 ${step}：提交失败后已请求新验证码（${attempt + 1}/${maxSubmitAttempts}）...`, 'warn');
             continue;
           }
 

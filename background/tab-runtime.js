@@ -709,19 +709,12 @@
           }
 
           recoveries += 1;
-          const recoveredTabId = await reuseOrCreateTab(mail.source, mail.url, {
+          await reuseOrCreateTab(mail.source, mail.url, {
             inject: mail.inject,
             injectSource: mail.injectSource,
             reloadIfSameUrl: true,
           });
-          await ensureContentScriptReadyOnTab(mail.source, recoveredTabId, {
-            inject: mail.inject,
-            injectSource: mail.injectSource,
-            timeoutMs: Math.min(15000, Math.max(3000, remainingTimeoutMs)),
-            retryDelayMs: 500,
-            logMessage: `步骤 ${message.step}：${mail.label} 内容脚本正在恢复，等待邮箱页重新就绪...`,
-          });
-          await sleepOrStop(300);
+          await sleepOrStop(800);
         }
       }
 
