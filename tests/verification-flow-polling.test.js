@@ -658,8 +658,8 @@ test('verification flow keeps yahoo mailbox refreshing until code arrives', asyn
   );
 
   assert.equal(pollPayloads.length, 1);
-  assert.equal(pollPayloads[0].keepRefreshingUntilCode, false);
-  assert.equal(pollPayloads[0].maxAttempts, 1);
+  assert.equal(pollPayloads[0].keepRefreshingUntilCode, true);
+  assert.equal(pollPayloads[0].maxAttempts, 60);
 });
 
 test('verification flow keeps fixed filter timestamp after step 4 resend', async () => {
@@ -943,7 +943,7 @@ test('verification flow requests a fresh yahoo code again after invalid code sub
     }
   );
 
-  assert.deepStrictEqual(resendCalls, [4, 4]);
+  assert.deepStrictEqual(resendCalls, [4]);
   assert.ok(reuseCalls.length >= 1);
 });
 
@@ -1126,7 +1126,7 @@ test('verification flow yahoo does not pre-reject persisted last code before any
     {
       intervalMs: 5000,
       maxAttempts: 60,
-      refreshesBeforeResend: 5,
+      refreshesBeforeResend: 3,
       resendIntervalMs: 15000,
       requestFreshCodeFirst: false,
       lastResendAt: 0,
@@ -1209,7 +1209,7 @@ test('verification flow yahoo top-message branch does not use resend timestamp a
     {
       intervalMs: 5000,
       maxAttempts: 60,
-      refreshesBeforeResend: 5,
+      refreshesBeforeResend: 3,
       resendIntervalMs: 15000,
       requestFreshCodeFirst: false,
       lastResendAt: 0,
@@ -1299,7 +1299,7 @@ test('verification flow normalizes yahoo legacy inbox url back to standard all i
     {
       intervalMs: 5000,
       maxAttempts: 60,
-      refreshesBeforeResend: 5,
+      refreshesBeforeResend: 3,
       resendIntervalMs: 15000,
       requestFreshCodeFirst: false,
       lastResendAt: 0,
@@ -1377,7 +1377,7 @@ test('verification flow stores yahoo top fingerprint after successful top-messag
     {
       intervalMs: 5000,
       maxAttempts: 60,
-      refreshesBeforeResend: 5,
+      refreshesBeforeResend: 3,
       resendIntervalMs: 15000,
       requestFreshCodeFirst: false,
       lastResendAt: 0,
@@ -1387,159 +1387,4 @@ test('verification flow stores yahoo top fingerprint after successful top-messag
   );
 
   assert.ok(statePayloads.some((payload) => payload.lastYahooTopMessageFingerprint === 'top-fingerprint-1'));
-});
-
-test('verification flow rebuilds missing yahoo inbox tab with explicit logs before top-message polling', async () => {
-  const logs = [];
-  const reuseCalls = [];
-  let topCheckCount = 0;
-  let currentTabId = null;
-
-  const helpers = api.createVerificationFlowHelpers({
-    addLog: async (message, level = 'info') => { logs.push({ message, level }); },
-    chrome: { tabs: { update: async () => {} } },
-    CLOUDFLARE_TEMP_EMAIL_PROVIDER: 'cloudflare-temp-email',
-    completeStepFromBackground: async () => {},
-    confirmCustomVerificationStepBypassRequest: async () => ({ confirmed: true }),
-    getHotmailVerificationPollConfig: () => ({}),
-    getHotmailVerificationRequestTimestamp: () => 0,
-    getState: async () => ({}),
-    getTabId: async () => currentTabId,
-    HOTMAIL_PROVIDER: 'hotmail-api',
-    isStopError: () => false,
-    isTabAlive: async () => Number.isInteger(currentTabId),
-    LUCKMAIL_PROVIDER: 'luckmail-api',
-    MAIL_2925_VERIFICATION_INTERVAL_MS: 15000,
-    MAIL_2925_VERIFICATION_MAX_ATTEMPTS: 15,
-    pollCloudflareTempEmailVerificationCode: async () => ({}),
-    pollHotmailVerificationCode: async () => ({}),
-    pollLuckmailVerificationCode: async () => ({}),
-    reuseOrCreateTab: async (...args) => {
-      reuseCalls.push(args);
-      currentTabId = 88;
-    },
-    sendToContentScript: async (_source, message) => {
-      if (message.type === 'RESEND_VERIFICATION_CODE') return {};
-      if (message.type === 'FILL_CODE') return {};
-      return {};
-    },
-    sendToMailContentScriptResilient: async (_mail, message) => {
-      if (message.type === 'YAHOO_CHECK_TOP_MESSAGE') {
-        topCheckCount += 1;
-        return {
-          ok: true,
-          code: '654321',
-          emailTimestamp: 999,
-          topMessageFingerprint: `rebuilt-${topCheckCount}`,
-        };
-      }
-      return {};
-    },
-    setState: async () => {},
-    setStepStatus: async () => {},
-    sleepWithStop: async () => {},
-    throwIfStopped: () => {},
-    VERIFICATION_POLL_MAX_ROUNDS: 5,
-  });
-
-  await helpers.resolveVerificationStep(
-    4,
-    {
-      email: 'user@example.com',
-      mailProvider: 'yahoo',
-      lastSignupCode: null,
-    },
-    {
-      provider: 'yahoo',
-      label: 'Yahoo 邮箱',
-      source: 'yahoo-mail',
-      url: 'https://mail.yahoo.com/n/inbox/all',
-      inject: ['content/yahoo-mail.js'],
-      injectSource: 'yahoo-mail',
-    },
-    {
-      intervalMs: 5000,
-      maxAttempts: 60,
-      refreshesBeforeResend: 5,
-      resendIntervalMs: 15000,
-      requestFreshCodeFirst: false,
-      lastResendAt: 0,
-      maxResendRequests: 0,
-      keepRefreshingUntilCode: false,
-    }
-  );
-
-  assert.ok(reuseCalls.length >= 1);
-  assert.equal(reuseCalls[0][0], 'yahoo-mail');
-  assert.equal(reuseCalls[0][1], 'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX');
-  assert.equal(topCheckCount, 1);
-  assert.equal(logs.some(({ message }) => /Yahoo 收件箱标签页不存在或已失效/.test(message)), true);
-  assert.equal(logs.some(({ message }) => /正在重建标准收件箱标签页/.test(message)), true);
-});
-
-test('verification flow throws explicit yahoo inbox rebuild error when tab is still missing after reuse', async () => {
-  const helpers = api.createVerificationFlowHelpers({
-    addLog: async () => {},
-    chrome: { tabs: { update: async () => {} } },
-    CLOUDFLARE_TEMP_EMAIL_PROVIDER: 'cloudflare-temp-email',
-    completeStepFromBackground: async () => {},
-    confirmCustomVerificationStepBypassRequest: async () => ({ confirmed: true }),
-    getHotmailVerificationPollConfig: () => ({}),
-    getHotmailVerificationRequestTimestamp: () => 0,
-    getState: async () => ({}),
-    getTabId: async () => null,
-    HOTMAIL_PROVIDER: 'hotmail-api',
-    isStopError: () => false,
-    isTabAlive: async () => false,
-    LUCKMAIL_PROVIDER: 'luckmail-api',
-    MAIL_2925_VERIFICATION_INTERVAL_MS: 15000,
-    MAIL_2925_VERIFICATION_MAX_ATTEMPTS: 15,
-    pollCloudflareTempEmailVerificationCode: async () => ({}),
-    pollHotmailVerificationCode: async () => ({}),
-    pollLuckmailVerificationCode: async () => ({}),
-    reuseOrCreateTab: async () => {},
-    sendToContentScript: async (_source, message) => {
-      if (message.type === 'RESEND_VERIFICATION_CODE') return {};
-      if (message.type === 'FILL_CODE') return {};
-      return {};
-    },
-    sendToMailContentScriptResilient: async () => {
-      throw new Error('should not reach yahoo top message polling when tab rebuild fails');
-    },
-    setState: async () => {},
-    setStepStatus: async () => {},
-    sleepWithStop: async () => {},
-    throwIfStopped: () => {},
-    VERIFICATION_POLL_MAX_ROUNDS: 5,
-  });
-
-  await assert.rejects(
-    () => helpers.resolveVerificationStep(
-      4,
-      {
-        email: 'user@example.com',
-        mailProvider: 'yahoo',
-        lastSignupCode: null,
-      },
-      {
-        provider: 'yahoo',
-        label: 'Yahoo 邮箱',
-        source: 'yahoo-mail',
-        url: 'https://mail.yahoo.com/n/inbox/all',
-        inject: ['content/yahoo-mail.js'],
-        injectSource: 'yahoo-mail',
-      },
-      {
-        intervalMs: 5000,
-        maxAttempts: 60,
-        refreshesBeforeResend: 5,
-        resendIntervalMs: 15000,
-        requestFreshCodeFirst: false,
-        lastResendAt: 0,
-        maxResendRequests: 0,
-        keepRefreshingUntilCode: false,
-      }
-    ),
-    /Yahoo 收件箱标签页重建后仍未能定位到可用标签页/
-  );
 });

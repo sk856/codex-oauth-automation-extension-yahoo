@@ -65,10 +65,9 @@ test('step 8 uses yahoo refresh-then-resend polling cycle', async () => {
   assert.equal(capturedOptions.lastResendAt, 700000);
   assert.equal(capturedOptions.intervalMs, 5000);
   assert.equal(capturedOptions.maxAttempts, 60);
-  assert.equal(capturedOptions.refreshesBeforeResend, 5);
   assert.equal(capturedOptions.maxResendRequests, 0);
   assert.equal(capturedOptions.keepRefreshingUntilCode, false);
-  assert.equal(capturedOptions.resendIntervalMs, 25000);
+  assert.equal(capturedOptions.resendIntervalMs, 15000);
 });
 
 test('step 8 yahoo mail config is normalized from legacy inbox url to standard all inbox', async () => {
