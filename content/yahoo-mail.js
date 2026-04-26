@@ -1,5 +1,16 @@
+/**
+ * 腳本日誌前綴，用於在 Console 區分輸出來源
+ */
 const YAHOO_MAIL_PREFIX = '[MultiPage:yahoo-mail]';
+
+/**
+ * Yahoo 收件箱的標準網址
+ */
 const YAHOO_INBOX_URL = 'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX';
+
+/**
+ * Yahoo 一次性郵箱（Disposable Address）設置頁面的網址
+ */
 const YAHOO_SETTINGS_URL = 'https://mail.yahoo.com/n/settings/2';
 
 console.log(YAHOO_MAIL_PREFIX, 'Content script loaded on', location.href);
@@ -386,7 +397,7 @@ async function refreshYahooInboxList(attempt) {
     const refreshBtnCandidates = Array.from(document.querySelectorAll('button, [role="button"], span, div')).filter((node) => {
       if (!(node instanceof HTMLElement) || !isVisibleElement(node)) return false;
       const text = normalizeLowerText(node.getAttribute?.('aria-label') || node.textContent || node.title || '');
-      return /refresh|check for new|new mail|更新|刷新|检查新邮件/.test(text);
+      return /refresh|check for new|new mail|更新|刷新|檢查新邮件/.test(text);
     });
 
     const refreshBtn = refreshBtnCandidates[0]
@@ -799,6 +810,7 @@ async function handleCheckTopMessage(step, payload) {
 
 // 轮询 Yahoo 收件箱，并只读取最顶部那封邮件中的验证码。
 async function handlePollEmail(step, payload) {
+  // === [區塊 1] 前置狀態檢查與輪詢參數設定 ===
   await ensureOnYahooInbox();
   await waitForAnySelector([
     '[data-test-id="message-list"]',
@@ -806,6 +818,7 @@ async function handlePollEmail(step, payload) {
   ], 15000);
   ensureYahooLoggedIn('读取 Yahoo 邮件');
 
+  // 需要排除的舊驗證碼集合
   const excludedCodeSet = new Set((payload.excludeCodes || []).map((item) => String(item || '').trim()).filter(Boolean));
   log(`Yahoo：handlePollEmail start step=${step} href=${location.href} yahooTopRowOnly=${Boolean(payload.yahooTopRowOnly)} excludedCodes=${[...excludedCodeSet].join(',') || '(none)'}`, 'warn');
   const rows = getMessageRows();
@@ -1771,16 +1784,21 @@ function findYahooDisposableAddButton() {
 
 // 创建 Yahoo 临时邮箱，并返回新生成的地址。
 async function handleCreateYahooTempAlias(payload) {
+  // === [區塊 1] 進入設置頁面與環境檢查 ===
   log('Yahoo：已进入创建临时邮箱流程', 'info');
   await ensureOnYahooSettings();
   await waitForAnySelector(['main', 'form', 'button'], 15000);
   ensureYahooLoggedIn('创建 Yahoo 临时邮箱');
 
   await closeLimitDialogIfPresent();
+  
+  // === [區塊 2] 清理舊的別名郵箱 ===
+  // 刪除所有已存在的舊別名郵箱
   const deletedAliases = await deleteAllOldAliases();
   log(`Yahoo：删除旧一次性邮箱完成，已删除 ${deletedAliases.length} 个`, 'info');
   await closeLimitDialogIfPresent();
 
+  // 檢查剩餘的別名郵箱數量
   const remainingAliases = collectAliasItems().map(extractAliasEmailFromItem).filter(Boolean);
   if (remainingAliases.length >= 3) {
     throw new Error(`创建 Yahoo 临时邮箱失败：当前仍存在 ${remainingAliases.length} 个旧的一次性邮箱，已达到 Yahoo Disposable Address 上限：${remainingAliases.join('，')}。请先手动删除后重试。`);
@@ -1789,9 +1807,12 @@ async function handleCreateYahooTempAlias(payload) {
     log(`Yahoo：仍剩余 ${remainingAliases.length} 个旧一次性邮箱，未再强制删除，继续直接创建新邮箱`, 'warn');
   }
 
+  // === [區塊 3] 開啟「新建一次性郵箱」面板 ===
+  // 生成或獲取新別名郵箱的前綴關鍵詞
   const prefix = normalizeLowerText(payload.prefix || '') || generateAliasPrefix(10);
   log(`Yahoo：准备创建新一次性邮箱，关键词=${prefix}`, 'info');
 
+  // 尋找「添加」按鈕
   const addButton = findYahooDisposableAddButton();
   if (!addButton) {
     throw new Error('创建 Yahoo 临时邮箱失败：未找到“新建一次性电子邮箱”按钮，请确认你已进入 settings/2 页面。');
@@ -1802,6 +1823,7 @@ async function handleCreateYahooTempAlias(payload) {
   const addY = Math.round(addRect.top + addRect.height / 2);
   log(`Yahoo：已定位“添加”按钮 tag=${addButton.tagName || 'unknown'} rect=${Math.round(addRect.width)}x${Math.round(addRect.height)} pos=${addX},${addY}`, 'info');
 
+  // 點擊目標元素集合（包含按鈕本身及其視覺位置覆蓋的元素）
   let createPanel = null;
   const clickTargets = [
     addButton.closest?.('button, [role="button"], a, div') || addButton,
@@ -1847,6 +1869,8 @@ async function handleCreateYahooTempAlias(payload) {
   }
   log('Yahoo：已识别到右侧创建面板', 'info');
 
+  // === [區塊 4] 填寫關鍵詞並保存 ===
+  // 尋找創建別名的輸入框
   let input = findYahooAliasInput();
   if (!input) {
     for (let i = 0; i < 20 && !input; i += 1) {
@@ -1867,6 +1891,8 @@ async function handleCreateYahooTempAlias(payload) {
   log(`Yahoo：已填写关键词输入框 tag=${input.tagName || 'unknown'}`, 'info');
   await sleep(500);
 
+  // === [區塊 5] 優先保存/完成 ===
+  // 尋找保存/完成按鈕
   const saveButton = findYahooButtonByText([
     /save/i,
     /done/i,
@@ -1887,7 +1913,11 @@ async function handleCreateYahooTempAlias(payload) {
   await sleep(2500);
   await closeLimitDialogIfPresent();
 
+  // === [區塊 6] 驗證創建結果並返回 ===
+  // 創建完成後，重新收集頁面上的所有別名郵箱
   const aliases = collectAliasItems();
+  
+  // 從中找出剛剛創建的別名郵箱
   const createdAlias = aliases.map(extractAliasEmailFromItem).find((email) => email.includes(prefix));
   if (!createdAlias) {
     throw new Error('创建 Yahoo 临时邮箱失败：创建后未在页面中读取到新别名，请确认当前账号已开启 Disposable Address 功能。');
