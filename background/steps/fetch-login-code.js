@@ -2,9 +2,9 @@
   root.MultiPageBackgroundStep8 = factory();
 })(typeof self !== 'undefined' ? self : globalThis, function createBackgroundStep8Module() {
   const MAIL_2925_FILTER_LOOKBACK_MS = 10 * 60 * 1000;
-  const YAHOO_MAILBOX_REFRESH_INTERVAL_MS = 10 * 1000;
-  const YAHOO_MAILBOX_REFRESH_ROUNDS_BEFORE_RESEND = 6;
-  const YAHOO_MAILBOX_REFRESH_MAX_ATTEMPTS = YAHOO_MAILBOX_REFRESH_ROUNDS_BEFORE_RESEND + 1;
+  const YAHOO_MAILBOX_REFRESH_INTERVAL_MS = 5 * 1000;
+  const YAHOO_MAILBOX_REFRESH_ROUNDS_BEFORE_RESEND = 3;
+  const YAHOO_MAILBOX_REFRESH_MAX_ATTEMPTS = 60;
   const YAHOO_MAILBOX_RESEND_INTERVAL_MS = YAHOO_MAILBOX_REFRESH_INTERVAL_MS * YAHOO_MAILBOX_REFRESH_ROUNDS_BEFORE_RESEND;
 
   function createStep8Executor(deps = {}) {
@@ -112,9 +112,38 @@
       });
     }
 
+    function resolveEffectiveMailProvider(mail = {}, state = {}) {
+      const explicitProvider = String(mail?.provider || '').trim().toLowerCase();
+      if (explicitProvider) return explicitProvider;
+
+      const stateProvider = String(state?.mailProvider || '').trim().toLowerCase();
+      if (stateProvider) return stateProvider;
+
+      const source = String(mail?.source || '').trim().toLowerCase();
+      const injectSource = String(mail?.injectSource || '').trim().toLowerCase();
+      const label = String(mail?.label || '').trim().toLowerCase();
+      const url = String(mail?.url || '').trim().toLowerCase();
+      const combined = `${source} ${injectSource} ${label} ${url}`;
+      if (/yahoo/.test(combined)) return 'yahoo';
+      if (/2925/.test(combined)) return '2925';
+      if (/hotmail/.test(combined)) return HOTMAIL_PROVIDER;
+      if (/luckmail/.test(combined)) return LUCKMAIL_PROVIDER;
+      if (/cloudflare/.test(combined)) return CLOUDFLARE_TEMP_EMAIL_PROVIDER;
+      return explicitProvider || stateProvider || '';
+    }
+
     async function runStep8Attempt(state) {
-      const mail = getMailConfig(state);
-      if (mail.error) throw new Error(mail.error);
+      const rawMail = getMailConfig(state);
+      if (rawMail.error) throw new Error(rawMail.error);
+      const effectiveProvider = resolveEffectiveMailProvider(rawMail, state);
+      const mail = effectiveProvider && effectiveProvider !== rawMail.provider
+        ? { ...rawMail, provider: effectiveProvider }
+        : { ...rawMail };
+
+      if (effectiveProvider === 'yahoo') {
+        mail.url = 'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX';
+        mail.navigateOnReuse = true;
+      }
 
       const stepStartedAt = Date.now();
       const verificationFilterAfterTimestamp = mail.provider === '2925'
@@ -165,6 +194,8 @@
         || mail.provider === CLOUDFLARE_TEMP_EMAIL_PROVIDER
       ) {
         await addLog(`步骤 8：正在通过 ${mail.label} 轮询验证码...`);
+      } else if (mail.provider === 'yahoo') {
+        await addLog('步骤 8：Yahoo 已切换为专用取码流程：从认证页先重新获取验证码，再跳转收件箱检查顶部邮件；不会在进入步骤 8 时预先打开旧收件箱轮询。', 'warn');
       } else {
         await addLog(`步骤 8：正在打开${mail.label}，并等待新验证码邮件到达...`);
         if (mail.provider === '2925' && typeof ensureMail2925MailboxSession === 'function') {
@@ -181,12 +212,11 @@
         if (mail.provider === '2925') {
           await addLog(`步骤 8：将直接使用当前已登录的 ${mail.label} 轮询验证码。`, 'info');
         }
-        if (mail.provider === 'yahoo') {
-          await new Promise((resolve) => setTimeout(resolve, 10000));
-        }
       }
 
-      const useYahooMailboxRefreshResendCycle = mail.provider === 'yahoo';
+      const useYahooMailboxRefreshResendCycle = effectiveProvider === 'yahoo';
+
+      await addLog(`步骤 8：DEBUG step8 executor build=YHMAIN-20260426-0018 provider=${mail.provider} stateMailProvider=${String(state?.mailProvider || '').trim().toLowerCase() || 'unknown'} source=${mail.source || 'unknown'} effectiveProvider=${effectiveProvider || 'unknown'} useYahooMailboxRefreshResendCycle=${useYahooMailboxRefreshResendCycle} intervalMs=${useYahooMailboxRefreshResendCycle ? YAHOO_MAILBOX_REFRESH_INTERVAL_MS : 0} maxAttempts=${useYahooMailboxRefreshResendCycle ? YAHOO_MAILBOX_REFRESH_MAX_ATTEMPTS : 0} resendIntervalMs=${(mail.provider === HOTMAIL_PROVIDER || mail.provider === '2925') ? 0 : (useYahooMailboxRefreshResendCycle ? YAHOO_MAILBOX_RESEND_INTERVAL_MS : STANDARD_MAIL_VERIFICATION_RESEND_INTERVAL_MS)}`, 'warn');
 
       await resolveVerificationStep(8, {
         ...state,
@@ -201,6 +231,8 @@
         lastResendAt: useYahooMailboxRefreshResendCycle ? stepStartedAt : 0,
         intervalMs: useYahooMailboxRefreshResendCycle ? YAHOO_MAILBOX_REFRESH_INTERVAL_MS : undefined,
         maxAttempts: useYahooMailboxRefreshResendCycle ? YAHOO_MAILBOX_REFRESH_MAX_ATTEMPTS : undefined,
+        refreshesBeforeResend: useYahooMailboxRefreshResendCycle ? YAHOO_MAILBOX_REFRESH_ROUNDS_BEFORE_RESEND : undefined,
+        maxResendRequests: useYahooMailboxRefreshResendCycle ? 0 : undefined,
         keepRefreshingUntilCode: useYahooMailboxRefreshResendCycle ? false : undefined,
         resendIntervalMs: (mail.provider === HOTMAIL_PROVIDER || mail.provider === '2925')
           ? 0

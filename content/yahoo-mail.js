@@ -15,13 +15,30 @@ const YAHOO_SETTINGS_URL = 'https://mail.yahoo.com/n/settings/2';
 
 console.log(YAHOO_MAIL_PREFIX, 'Content script loaded on', location.href);
 
-/**
- * 註冊消息監聽器，處理後台發來的輪詢郵件和創建臨時別名請求
- */
+// 监听后台发来的邮件轮询和临时别名创建请求。
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.type === 'POLL_EMAIL') {
+    if (Number(message.step) === 4 || Number(message.step) === 8) {
+      const error = `YAHOO_LEGACY_POLLING_DISABLED::步骤 ${message.step} 已禁用旧版 POLL_EMAIL 轮询，只允许 YAHOO_CHECK_TOP_MESSAGE 专用顶部邮件检查。`;
+      log(`Yahoo：${error}`, 'warn');
+      sendResponse({ error });
+      return true;
+    }
+
     resetStopState();
     handlePollEmail(message.step, message.payload || {}).then(sendResponse).catch((err) => {
+      if (isStopError(err)) {
+        sendResponse({ stopped: true, error: err.message });
+        return;
+      }
+      sendResponse({ error: err.message });
+    });
+    return true;
+  }
+
+  if (message.type === 'YAHOO_CHECK_TOP_MESSAGE') {
+    resetStopState();
+    handleCheckTopMessage(message.step, message.payload || {}).then(sendResponse).catch((err) => {
       if (isStopError(err)) {
         sendResponse({ stopped: true, error: err.message });
         return;
@@ -44,23 +61,17 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 });
 
-/**
- * 文本標準化：替換多個空白字符為單個空格，並去除首尾空白
- */
+// 规范化文本，压缩连续空白并去掉首尾空格。
 function normalizeText(value) {
   return String(value || '').replace(/\s+/g, ' ').trim();
 }
 
-/**
- * 將文本標準化並轉換為小寫
- */
+// 规范化文本后统一转成小写，方便做模糊匹配。
 function normalizeLowerText(value) {
   return normalizeText(value).toLowerCase();
 }
 
-/**
- * 從文本中提取6位數字驗證碼，支援中英文常見驗證碼格式
- */
+// 从邮件或页面文本中提取 6 位验证码。
 function extractVerificationCode(text) {
   const source = String(text || '');
   const matchCn = source.match(/(?:代码为|验证码[^0-9]*?)[\s：:]*(\d{6})/i);
@@ -71,9 +82,7 @@ function extractVerificationCode(text) {
   return matchPlain ? matchPlain[1] : null;
 }
 
-/**
- * 檢查 DOM 元素是否在畫面上可見
- */
+// 判断节点是否真实可见且占据页面空间。
 function isVisibleElement(node) {
   if (!(node instanceof HTMLElement)) return false;
   const style = getComputedStyle(node);
@@ -82,9 +91,7 @@ function isVisibleElement(node) {
   return rect.width > 0 && rect.height > 0;
 }
 
-/**
- * 透過當前網址及頁面元素判斷 Yahoo 是否處於未登入狀態
- */
+// 根据当前 URL 和页面文案判断是否像 Yahoo 未登录状态。
 function looksLikeYahooLoggedOut() {
   const url = String(location.href || '').trim();
 
@@ -116,9 +123,7 @@ function looksLikeYahooLoggedOut() {
   return /sign in to yahoo mail|yahoo mail sign in|登录 yahoo|登入 yahoo/.test(bodyText);
 }
 
-/**
- * 確保 Yahoo 已經登入，如果未登入則拋出異常
- */
+// 校验当前是否已登录 Yahoo Mail，不满足时直接抛错。
 function ensureYahooLoggedIn(actionLabel = 'Yahoo 邮箱操作') {
   const url = String(location.href || '').trim();
   const hasMessageList = Boolean(document.querySelector('[data-test-id="message-list"]'));
@@ -133,28 +138,28 @@ function ensureYahooLoggedIn(actionLabel = 'Yahoo 邮箱操作') {
   log(`Yahoo：登录态检测通过 url=${url} hasMessageList=${hasMessageList} hasMain=${hasMain}`, 'info');
 }
 
-/**
- * 判斷當前網址是否為 Yahoo 收件箱頁面
- */
+// 判断指定地址是否属于 Yahoo 收件箱页面。
 function isYahooInboxPage(url = location.href) {
   const value = String(url || '').trim();
-  return /https:\/\/mail\.yahoo\.com\/n\/inbox(?:\/priority|\/all)?(?:[/?#].*)?$/i.test(value)
-    || /https:\/\/mail\.yahoo\.com\/n\/inbox\/all\?listFilter=(?:ALL_INBOX|PRIORITY)(?:&accountIds=\d+)?(?:[&#].*)?$/i.test(value)
-    || /\/n\/inbox\/all(?:[/?#].*)?$/i.test(value);
+
+  try {
+    const parsed = new URL(value, location.origin);
+    const isYahooMailHost = /(^|\.)mail\.yahoo\.com$/i.test(parsed.hostname);
+    const isAllInboxPath = /^\/n\/inbox\/all\/?$/i.test(parsed.pathname || '');
+    return isYahooMailHost && isAllInboxPath;
+  } catch {
+    return /\/n\/inbox\/all(?:[/?#].*)?$/i.test(value);
+  }
 }
 
-/**
- * 透過頁面文本特徵判斷是否為 Yahoo 設置頁（包含一次性郵箱設置）
- */
+// 根据页面文本判断是否像 Yahoo 设置页 DOM。
 function looksLikeYahooSettingsDom(root = document) {
   const text = normalizeLowerText(root?.body?.innerText || root?.body?.textContent || root?.innerText || root?.textContent || '');
   return /一次性电子邮件地址|disposable email addresses|disposable email address|disposable address/.test(text)
     || /mailboxes|邮箱列表|auto-forwarding|自动转发/.test(text);
 }
 
-/**
- * 判斷當前網址是否為 Yahoo 設置頁面
- */
+// 判断指定地址或 DOM 是否属于 Yahoo 设置页。
 function isYahooSettingsPage(url = location.href) {
   const value = String(url || '').trim();
   if (/https:\/\/mail\.yahoo\.com\/(?:n|d)\/settings(?:\/2)?(?:[/?#].*)?$/i.test(value)) {
@@ -166,9 +171,7 @@ function isYahooSettingsPage(url = location.href) {
   return looksLikeYahooSettingsDom(document);
 }
 
-/**
- * 標準化 Yahoo 網址以進行比較（去除 hash）
- */
+// 规范化 Yahoo URL，去掉 hash 便于比较。
 function normalizeComparableYahooUrl(url) {
   try {
     const value = new URL(String(url || ''), location.origin);
@@ -179,22 +182,94 @@ function normalizeComparableYahooUrl(url) {
   }
 }
 
-/**
- * 確保當前處於 Yahoo 收件箱，如果不在目標頁面則拋出異常要求後台重新打開
- */
+// 查找当前页面可用的 Yahoo“收件箱”入口，优先复用站内导航而不是直接要求后台重开。
+function findYahooInboxLink() {
+  const directSelectors = [
+    'a[data-test-folder-name="Inbox"]',
+    'a[href*="/n/inbox"]',
+    'button[aria-label*="Inbox"]',
+    'button[aria-label*="收件箱"]',
+    '[role="button"][aria-label*="Inbox"]',
+    '[role="button"][aria-label*="收件箱"]',
+  ];
+
+  for (const selector of directSelectors) {
+    const matched = Array.from(document.querySelectorAll(selector)).find((node) => isVisibleElement(node));
+    if (matched) {
+      return matched;
+    }
+  }
+
+  return Array.from(document.querySelectorAll('a[href], button, [role="button"]')).find((node) => {
+    if (!(node instanceof HTMLElement) || !isVisibleElement(node)) return false;
+    const href = String(node.getAttribute?.('href') || '').trim();
+    const text = normalizeLowerText(node.getAttribute?.('aria-label') || node.textContent || node.title || '');
+    return /\/n\/inbox/i.test(href) || /^(inbox|收件箱)$/.test(text) || /收件箱|inbox/.test(text);
+  }) || null;
+}
+
+// 等待 Yahoo 收件箱列表真正可见，避免只是 URL 改了但列表尚未 ready。
+async function waitForYahooInboxReady(timeout = 10000) {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeout) {
+    throwIfStopped();
+    if (isYahooInboxPage(location.href) && isYahooInboxListVisible()) {
+      return true;
+    }
+    await sleep(250);
+  }
+  return isYahooInboxPage(location.href) && isYahooInboxListVisible();
+}
+
+// 确保当前处在 Yahoo 收件箱页；优先在当前页内自愈跳转到收件箱，失败后再交由后台重开。
 async function ensureOnYahooInbox() {
   ensureYahooLoggedIn('读取 Yahoo 邮件');
   const currentUrl = normalizeComparableYahooUrl(location.href);
   const targetUrl = normalizeComparableYahooUrl(YAHOO_INBOX_URL);
-  if (currentUrl !== targetUrl && !isYahooInboxPage(currentUrl)) {
-    log(`Yahoo：当前不在目标收件箱页，交由后台重开标签页 current=${currentUrl} target=${targetUrl}`, 'warn');
-    throw new Error(`YAHOO_INBOX_REOPEN_REQUIRED::${YAHOO_INBOX_URL}`);
+
+  if (isYahooInboxPage(currentUrl) && isYahooInboxListVisible()) {
+    return;
   }
+
+  log(`Yahoo：当前未处于可读取的收件箱列表，先尝试在当前页内切回收件箱 current=${currentUrl} target=${targetUrl}`, 'warn');
+
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    throwIfStopped();
+
+    const inboxLink = findYahooInboxLink();
+    if (inboxLink) {
+      const rect = inboxLink.getBoundingClientRect();
+      const clickX = Math.round(rect.left + Math.max(6, Math.min(rect.width / 2, Math.max(rect.width - 6, 6))));
+      const clickY = Math.round(rect.top + Math.max(6, Math.min(rect.height / 2, Math.max(rect.height - 6, 6))));
+      log(`Yahoo：第 ${attempt} 次尝试点击站内“收件箱”入口回到 inbox tag=${inboxLink.tagName || 'unknown'} pos=${clickX},${clickY}`, 'info');
+      try {
+        dispatchHoverSequence(inboxLink, clickX, clickY);
+        await sleep(120);
+        dispatchClickSequence(inboxLink, clickX, clickY);
+        if (typeof inboxLink.click === 'function') inboxLink.click();
+      } catch {}
+      await sleep(1200);
+      if (await waitForYahooInboxReady(5000)) {
+        log(`Yahoo：已在当前页内成功切回收件箱，第 ${attempt} 次尝试完成`, 'ok');
+        return;
+      }
+    }
+
+    if (isYahooInboxPage(location.href)) {
+      const refreshed = await refreshYahooInboxList(attempt);
+      await sleep(1000);
+      if (refreshed && await waitForYahooInboxReady(4000)) {
+        log(`Yahoo：当前已位于收件箱 URL，经过第 ${attempt} 次页内刷新后列表已可读`, 'ok');
+        return;
+      }
+    }
+  }
+
+  log(`Yahoo：当前不在目标收件箱页，且页内自愈失败，交由后台重开标签页 current=${normalizeComparableYahooUrl(location.href)} target=${targetUrl}`, 'warn');
+  throw new Error(`YAHOO_INBOX_REOPEN_REQUIRED::${YAHOO_INBOX_URL}`);
 }
 
-/**
- * 確保當前處於 Yahoo 設置頁面，嘗試透過頁面按鈕跳轉，失敗則拋出異常
- */
+// 确保当前处在 Yahoo 设置页，不在则尝试从站内入口切过去。
 async function ensureOnYahooSettings() {
   ensureYahooLoggedIn('创建 Yahoo 临时邮箱');
   if (isYahooSettingsPage(location.href)) {
@@ -223,9 +298,7 @@ async function ensureOnYahooSettings() {
   throw new Error(`YAHOO_SETTINGS_REOPEN_REQUIRED::${YAHOO_SETTINGS_URL}`);
 }
 
-/**
- * 等待頁面中出現符合指定選擇器的任意一個可見元素
- */
+// 等待给定选择器中任意一个在页面上变得可见。
 async function waitForAnySelector(selectors, timeout = 10000) {
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeout) {
@@ -241,9 +314,7 @@ async function waitForAnySelector(selectors, timeout = 10000) {
   throw new Error(`等待 Yahoo 页面元素超时：${selectors.join(' | ')}`);
 }
 
-/**
- * 判斷 DOM 節點是否為 Yahoo 郵件列表中的一行
- */
+// 判断节点是否像 Yahoo 收件箱中的邮件行。
 function isLikelyYahooMessageRow(node) {
   if (!(node instanceof HTMLElement) || !isVisibleElement(node)) return false;
   const text = normalizeText(node.getAttribute('aria-label') || node.innerText || node.textContent || '');
@@ -261,9 +332,7 @@ function isLikelyYahooMessageRow(node) {
   return hasMailKeyword && (hasCheckbox || hasTime);
 }
 
-/**
- * 獲取頁面中所有符合條件的郵件行元素，並按位置排序
- */
+// 收集并排序当前页面上的 Yahoo 邮件行。
 function getMessageRows() {
   const exactRows = Array.from(document.querySelectorAll('li.H_A.hd_n.p_a.L_0.R_0'))
     .filter((node) => isLikelyYahooMessageRow(node))
@@ -305,9 +374,7 @@ function getMessageRows() {
   return [];
 }
 
-/**
- * 獲取最上方的一封郵件行
- */
+// 取出最靠前或时间最靠上的候选邮件行。
 function getLatestYahooCodeRow() {
   const rows = getMessageRows();
   if (!rows.length) return null;
@@ -315,9 +382,7 @@ function getLatestYahooCodeRow() {
   return rows.find((node) => String(node.style?.top || '').trim() === '0px') || rows[0];
 }
 
-/**
- * 判斷 Yahoo 收件箱列表是否可見
- */
+// 判断当前是否已经展示了收件箱列表。
 function isYahooInboxListVisible() {
   const listRoot = document.querySelector('[data-test-id="message-list"], main [role="list"], main ul, main ol');
   if (listRoot && isVisibleElement(listRoot)) {
@@ -326,9 +391,7 @@ function isYahooInboxListVisible() {
   return getMessageRows().length > 0;
 }
 
-/**
- * 嘗試點擊頁面上的重新整理按鈕或收件箱連結來刷新郵件列表
- */
+// 尝试通过刷新按钮或收件箱入口拉取最新邮件列表。
 async function refreshYahooInboxList(attempt) {
   try {
     const refreshBtnCandidates = Array.from(document.querySelectorAll('button, [role="button"], span, div')).filter((node) => {
@@ -373,9 +436,7 @@ async function refreshYahooInboxList(attempt) {
   return isYahooInboxListVisible();
 }
 
-/**
- * 從最新郵件行中提取 6 位驗證碼
- */
+// 直接从邮件行文本里提取 6 位数字验证码。
 function extractSixDigitCodeFromLatestRow(row) {
   if (!(row instanceof HTMLElement)) return null;
 
@@ -395,9 +456,7 @@ function extractSixDigitCodeFromLatestRow(row) {
   };
 }
 
-/**
- * 獲取郵件行的文本內容
- */
+// 获取邮件行的可读文本。
 function getRowText(row) {
   return normalizeText(
     row.getAttribute('aria-label')
@@ -407,9 +466,7 @@ function getRowText(row) {
   );
 }
 
-/**
- * 從多個郵件行中找出在畫面上位置最靠上的一行
- */
+// 找出列表中最靠上的可见邮件行。
 function findTopMessageRow(rows = []) {
   return (Array.isArray(rows) ? rows : [])
     .filter((row) => row instanceof HTMLElement && isVisibleElement(row))
@@ -421,12 +478,38 @@ function findTopMessageRow(rows = []) {
     })[0] || null;
 }
 
-/**
- * 解析郵件時間戳（支援 "剛剛"、"昨天" 及中英文化時間格式）
- */
+// 尝试把 Yahoo 邮件时间文本解析成时间戳。
 function parseYahooMailboxTimestampCandidate(value) {
   const text = normalizeText(value);
   if (!text) return null;
+
+  const relativeCnMatch = text.match(/(\d{1,3})\s*(秒|分钟|分|小时|天)前/);
+  if (relativeCnMatch) {
+    const amount = Number(relativeCnMatch[1]);
+    const unit = relativeCnMatch[2] || '';
+    const unitMs = /秒/.test(unit)
+      ? 1000
+      : (/分|分钟/.test(unit)
+        ? 60 * 1000
+        : (/小时/.test(unit)
+          ? 60 * 60 * 1000
+          : 24 * 60 * 60 * 1000));
+    return Date.now() - (amount * unitMs);
+  }
+
+  const relativeEnMatch = text.match(/(\d{1,3})\s*(second|sec|minute|min|hour|hr|day)s?\s*ago/i);
+  if (relativeEnMatch) {
+    const amount = Number(relativeEnMatch[1]);
+    const unit = normalizeLowerText(relativeEnMatch[2] || '');
+    const unitMs = /second|sec/.test(unit)
+      ? 1000
+      : (/minute|min/.test(unit)
+        ? 60 * 1000
+        : (/hour|hr/.test(unit)
+          ? 60 * 60 * 1000
+          : 24 * 60 * 60 * 1000));
+    return Date.now() - (amount * unitMs);
+  }
 
   if (/^(just now|刚刚|刚才)$/i.test(text)) {
     return Date.now();
@@ -469,9 +552,7 @@ function parseYahooMailboxTimestampCandidate(value) {
   return null;
 }
 
-/**
- * 嘗試從郵件行中提取並計算出具體的時間戳
- */
+// 从邮件行的多个时间候选字段里提取时间戳。
 function getRowTimestamp(row) {
   const timeNode = row.querySelector('time, [datetime], [title]');
   const candidates = [
@@ -491,9 +572,7 @@ function getRowTimestamp(row) {
   return 0;
 }
 
-/**
- * 檢查郵件文本是否符合發件人或主旨過濾條件
- */
+// 判断邮件文本是否命中发件人或主题过滤条件。
 function rowMatchesFilters(text, payload) {
   const lower = normalizeLowerText(text);
   const senderFilters = (payload.senderFilters || []).map(normalizeLowerText).filter(Boolean);
@@ -503,9 +582,97 @@ function rowMatchesFilters(text, payload) {
   return senderMatch || subjectMatch;
 }
 
-/**
- * 點擊打開郵件行並讀取正文文本
- */
+function normalizeYahooFingerprintText(value) {
+  return normalizeText(String(value || ''))
+    .replace(/\b\d{1,3}\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?)\s+ago\b/gi, ' ')
+    .replace(/\b(?:just now|today|yesterday)\b/gi, ' ')
+    .replace(/\d{1,3}\s*(?:秒|分钟|分|小时|天)前/g, ' ')
+    .replace(/(?:今天|昨天)\s*/g, ' ')
+    .replace(/(?:上午|下午)?\s*\d{1,2}:\d{2}(?:\s*(?:am|pm))?/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 240);
+}
+
+function buildYahooTopMessageFingerprint(row, rowText, rowCode, rowTimestamp) {
+  if (!(row instanceof HTMLElement)) {
+    return '';
+  }
+
+  const normalizedRowText = normalizeYahooFingerprintText(rowText);
+  const identityParts = [
+    row.getAttribute('data-id'),
+    row.getAttribute('data-test-id'),
+    row.getAttribute('id'),
+    row.dataset?.testid,
+    row.dataset?.id,
+    row.querySelector('a[href]')?.getAttribute('href'),
+    row.querySelector('time, [datetime]')?.getAttribute('datetime'),
+    rowCode?.code || '',
+    normalizedRowText,
+  ].map((item) => normalizeText(item)).filter(Boolean);
+
+  return identityParts.join(' | ');
+}
+
+function evaluateYahooTopMessageFreshness(row, rowText, rowCode, rowTimestamp, payload = {}, filterMatched = false) {
+  const topMessageFingerprint = buildYahooTopMessageFingerprint(row, rowText, rowCode, rowTimestamp);
+  const previousTopMessageFingerprint = normalizeText(payload.previousTopMessageFingerprint || '');
+  const previousAcceptedEmailTimestamp = Math.max(0, Number(payload.previousAcceptedEmailTimestamp || 0) || 0);
+  const requestedAt = Math.max(0, Number(payload.requestedAt || 0) || 0);
+  const freshnessSkewMs = Math.max(60000, Number(payload.yahooFreshnessSkewMs || 180000) || 180000);
+  const topRowCodeFallbackMatched = Boolean(payload.yahooTopRowOnly && rowCode?.code);
+
+  const fingerprintChanged = Boolean(previousTopMessageFingerprint)
+    && Boolean(topMessageFingerprint)
+    && topMessageFingerprint !== previousTopMessageFingerprint;
+  const timestampNotOlderThanRequest = requestedAt > 0
+    && rowTimestamp > 0
+    && rowTimestamp + freshnessSkewMs >= requestedAt;
+  const timestampAdvancedBeyondPreviousSuccess = previousAcceptedEmailTimestamp > 0
+    && rowTimestamp > 0
+    && rowTimestamp > previousAcceptedEmailTimestamp;
+  const bootstrapFallbackAllowed = !previousTopMessageFingerprint
+    && previousAcceptedEmailTimestamp <= 0
+    && requestedAt > 0
+    && Boolean(payload.yahooTopRowOnly)
+    && Boolean(rowCode?.code)
+    && (Boolean(filterMatched) || topRowCodeFallbackMatched);
+
+  let freshnessMatched = false;
+  let freshnessReason = '未获得本轮新邮件证据';
+
+  if (timestampNotOlderThanRequest) {
+    freshnessMatched = true;
+    freshnessReason = `邮件时间接近本轮重发时间 (${rowTimestamp} + ${freshnessSkewMs} >= ${requestedAt})`;
+  } else if (timestampAdvancedBeyondPreviousSuccess) {
+    freshnessMatched = true;
+    freshnessReason = `邮件时间晚于上次已接受邮件 (${rowTimestamp} > ${previousAcceptedEmailTimestamp})`;
+  } else if (fingerprintChanged) {
+    freshnessMatched = true;
+    freshnessReason = '顶部邮件指纹相较上一轮观察已发生变化';
+  } else if (bootstrapFallbackAllowed) {
+    freshnessMatched = true;
+    freshnessReason = '缺少历史基线，当前顶部验证码邮件按首次候选放行';
+  }
+
+  return {
+    topMessageFingerprint,
+    freshnessMatched,
+    freshnessReason,
+    previousTopMessageFingerprint,
+    previousAcceptedEmailTimestamp,
+    requestedAt,
+    freshnessSkewMs,
+    topRowCodeFallbackMatched,
+    fingerprintChanged,
+    timestampNotOlderThanRequest,
+    timestampAdvancedBeyondPreviousSuccess,
+    bootstrapFallbackAllowed,
+  };
+}
+
+// 点击邮件行并读取正文文本。
 async function openRowAndReadText(row) {
   simulateClick(row);
   await sleep(1200);
@@ -513,9 +680,7 @@ async function openRowAndReadText(row) {
   return mainText;
 }
 
-/**
- * 從郵件行內特定的類別（.lq_x）中提取驗證碼
- */
+// 从邮件行中的 lq_x 结构里提取验证码。
 function getLatestLqxCodeFromRow(row) {
   if (!(row instanceof HTMLElement)) return null;
   const nodes = Array.from(row.querySelectorAll('.lq_x')).filter((node) => isVisibleElement(node));
@@ -535,9 +700,7 @@ function getLatestLqxCodeFromRow(row) {
   return code ? { code, text, source: 'lq_x' } : null;
 }
 
-/**
- * 從郵件行內聯元素中尋找驗證碼，並根據關鍵詞和位置進行評分選擇最佳匹配
- */
+// 从邮件行内的可见文本片段里提取验证码。
 function getTopRowInlineCode(row) {
   if (!(row instanceof HTMLElement)) return null;
 
@@ -563,9 +726,7 @@ function getTopRowInlineCode(row) {
   return best ? { code: best.code, text: best.text, source: 'inline-row' } : null;
 }
 
-/**
- * 嘗試從郵件正文視圖返回到收件箱列表
- */
+// 从邮件详情页尽量返回到收件箱列表视图。
 async function returnToYahooInboxListFromMessageView() {
   if (isYahooInboxListVisible()) {
     return true;
@@ -608,67 +769,20 @@ async function returnToYahooInboxListFromMessageView() {
   return false;
 }
 
-/**
- * 挑選出最新的一封符合過濾條件和時間範圍，且未被排除的驗證碼郵件
- */
-function pickNewestMatchingYahooCode(rows, payload, filterAfterTimestamp, excludedCodeSet) {
-  const matched = (Array.isArray(rows) ? rows : [])
-    .filter((row) => row instanceof HTMLElement && isVisibleElement(row))
-    .map((row) => {
-      const rowText = getRowText(row);
-      if (!rowText || !rowMatchesFilters(rowText, payload)) {
-        return null;
-      }
-
-      const rowTimestamp = getRowTimestamp(row);
-      if (filterAfterTimestamp && rowTimestamp < filterAfterTimestamp) {
-        return null;
-      }
-
-      const rowCode = getLatestLqxCodeFromRow(row)
-        || getTopRowInlineCode(row)
-        || extractSixDigitCodeFromLatestRow(row);
-
-      return {
-        row,
-        rowText,
-        rowTimestamp,
-        rowCode: rowCode || null,
-        isExcluded: Boolean(rowCode?.code) && excludedCodeSet.has(rowCode.code),
-      };
-    })
-    .filter(Boolean);
-
-  return matched.sort((left, right) => {
-    if (right.rowTimestamp !== left.rowTimestamp) {
-      return right.rowTimestamp - left.rowTimestamp;
-    }
-    const leftRect = left.row.getBoundingClientRect();
-    const rightRect = right.row.getBoundingClientRect();
-    if (Math.abs(leftRect.top - rightRect.top) > 4) return leftRect.top - rightRect.top;
-    return leftRect.left - rightRect.left;
-  })[0] || null;
-}
-
-/**
- * 在輪詢不到郵件時，添加一段軟延遲
- */
+// 在两次轮询之间做一次软等待，并记录原因。
 async function addSoftInboxPollDelay(intervalMs, attempt, maxAttempts, reason = '') {
   const seconds = Math.max(1, Math.round(intervalMs / 1000));
   log(`Yahoo：第 ${attempt}/${maxAttempts} 次检查未命中验证码，等待 ${seconds} 秒后再次读取当前收件箱。${reason ? `原因：${reason}` : ''}`, 'info');
   await sleep(intervalMs);
 }
 
-/**
- * 刷新收件箱，確保登入狀態並在正確網址下執行刷新
- */
+// 刷新收件箱前先保证还停留在正确页面。
 async function refreshInbox(attempt) {
   ensureYahooLoggedIn('刷新 Yahoo 邮箱');
-  const targetUrl = normalizeComparableYahooUrl(YAHOO_INBOX_URL);
   const currentUrl = normalizeComparableYahooUrl(location.href);
 
-  if (currentUrl !== targetUrl) {
-    log(`Yahoo：当前页不是标准收件箱地址，要求后台先回到 ${YAHOO_INBOX_URL} 再刷新。href=${location.href}`, 'warn');
+  if (!isYahooInboxPage(currentUrl)) {
+    log(`Yahoo：当前页不属于 all 收件箱路径，要求后台先回到 ${YAHOO_INBOX_URL} 再刷新。href=${location.href}`, 'warn');
     throw new Error(`YAHOO_INBOX_REOPEN_REQUIRED::${YAHOO_INBOX_URL}`);
   }
 
@@ -684,9 +798,17 @@ async function refreshInbox(attempt) {
   await sleep(800);
 }
 
-/**
- * 核心流程：輪詢 Yahoo 收件箱以獲取目標驗證碼
- */
+async function handleCheckTopMessage(step, payload) {
+  log(`Yahoo：handleCheckTopMessage start step=${step} href=${location.href} excludedCodes=${(payload.excludeCodes || []).join(',') || '(none)'}`, 'warn');
+  return handlePollEmail(step, {
+    ...payload,
+    yahooTopRowOnly: true,
+    keepRefreshingUntilCode: false,
+    maxAttempts: 1,
+  });
+}
+
+// 轮询 Yahoo 收件箱，并只读取最顶部那封邮件中的验证码。
 async function handlePollEmail(step, payload) {
   // === [區塊 1] 前置狀態檢查與輪詢參數設定 ===
   await ensureOnYahooInbox();
@@ -698,142 +820,109 @@ async function handlePollEmail(step, payload) {
 
   // 需要排除的舊驗證碼集合
   const excludedCodeSet = new Set((payload.excludeCodes || []).map((item) => String(item || '').trim()).filter(Boolean));
-  
-  // 只處理該時間戳之後的新郵件
-  const filterAfterTimestamp = Number(payload.filterAfterTimestamp || 0) || 0;
-  
-  // 輪詢的間隔時間（毫秒）
-  const intervalMs = Math.max(1000, Number(payload.intervalMs) || 2000);
-  
-  // 請求的最大輪詢次數
-  const requestedMaxAttempts = Math.max(1, Number(payload.maxAttempts) || 1);
-  
-  // 是否持續刷新直到獲取驗證碼
-  const keepRefreshingUntilCode = payload.keepRefreshingUntilCode !== false;
-  
-  // 最小等待總時間（依據是否持續刷新而定）
-  const minimumWaitMs = keepRefreshingUntilCode
-    ? Math.max(12 * 60 * 1000, intervalMs)
-    : Math.max(60000, intervalMs);
-    
-  // 計算至少需要輪詢的次數
-  const minimumAttempts = Math.max(1, Math.ceil(minimumWaitMs / intervalMs));
-  
-  // 最終確定的最大輪詢次數
-  const maxAttempts = Math.max(requestedMaxAttempts, minimumAttempts);
-  
-  // 記錄最後一次未命中驗證碼的原因
-  let lastReason = '未找到最新邮件行';
+  log(`Yahoo：handlePollEmail start step=${step} href=${location.href} yahooTopRowOnly=${Boolean(payload.yahooTopRowOnly)} excludedCodes=${[...excludedCodeSet].join(',') || '(none)'}`, 'warn');
+  const rows = getMessageRows();
+  log(`Yahoo：当前可见邮件行数量 rows=${rows.length}`, 'info');
+  const topRow = getLatestYahooCodeRow() || findTopMessageRow(rows);
 
-  log(`步骤 ${step}：开始轮询 Yahoo 邮箱（最多 ${maxAttempts} 次，每 ${intervalMs / 1000} 秒一次）`);
-
-  // === [區塊 2] 執行輪詢循環 ===
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    throwIfStopped();
-    log(`步骤 ${step}：正在轮询 Yahoo 邮箱，第 ${attempt}/${maxAttempts} 次`, 'info');
-
-    // === [區塊 2.1] 確認並刷新收件匣視圖 ===
-    if (!isYahooInboxListVisible()) {
-      const returned = await returnToYahooInboxListFromMessageView();
-      if (!returned) {
-        await refreshYahooInboxList(`回到收件箱 ${attempt}/${maxAttempts}`);
-      }
-      if (!isYahooInboxListVisible()) {
-        throw new Error(`YAHOO_INBOX_REOPEN_REQUIRED::${YAHOO_INBOX_URL}`);
-      }
-    }
-
-    if (attempt > 1) {
-      await refreshInbox(attempt);
-    }
-
-    // === [區塊 2.2] 獲取並尋找匹配的郵件行 ===
-    const rows = getMessageRows();
-    
-    // 尋找最新且符合條件的驗證碼郵件
-    const newestMatch = pickNewestMatchingYahooCode(rows, payload, filterAfterTimestamp, excludedCodeSet);
-
-    if (!newestMatch) {
-      const latestRow = getLatestYahooCodeRow() || findTopMessageRow(rows);
-      if (!latestRow) {
-        lastReason = '未找到最新邮件行';
-      } else {
-        const latestRowText = normalizeText(
-          latestRow.innerText
-          || latestRow.textContent
-          || latestRow.getAttribute('aria-label')
-          || ''
-        );
-        const latestRowTimestamp = getRowTimestamp(latestRow);
-        if (!latestRowText || !rowMatchesFilters(latestRowText, payload)) {
-          lastReason = '当前收件箱顶部邮件不是目标验证码邮件';
-        } else if (filterAfterTimestamp && latestRowTimestamp < filterAfterTimestamp) {
-          lastReason = '当前匹配邮件时间早于本轮验证码时间';
-        } else {
-          lastReason = '未找到符合当前时间窗口的验证码邮件';
-        }
-      }
-    } else {
-      // === [區塊 2.3] 處理命中的郵件並提取驗證碼 ===
-      // 匹配到的最新郵件行
-      const latestRow = newestMatch.row;
-      // 郵件的時間戳
-      const rowTimestamp = newestMatch.rowTimestamp;
-      // 提取出的驗證碼資訊
-      let rowCode = newestMatch.rowCode;
-      // 郵件的預覽文本
-      let previewText = newestMatch.rowText;
-
-      if (!rowCode?.code) {
-        log('Yahoo：已按时间选中最近一封匹配邮件，尝试点开正文提取验证码...', 'info');
-        const bodyText = await openRowAndReadText(latestRow);
-        const extracted = extractVerificationCode(bodyText);
-        if (extracted) {
-          rowCode = { code: extracted, text: `${newestMatch.rowText} ${bodyText}` };
-          previewText = rowCode.text;
-        } else {
-          const returned = await returnToYahooInboxListFromMessageView();
-          if (!returned) {
-            throw new Error(`YAHOO_INBOX_REOPEN_REQUIRED::${YAHOO_INBOX_URL}`);
-          }
-        }
-      } else {
-        previewText = rowCode.text || newestMatch.rowText;
-      }
-
-      if (!rowCode?.code) {
-        lastReason = '未能在时间最近的匹配邮件中提取到6位验证码';
-      } else if (newestMatch.isExcluded || excludedCodeSet.has(rowCode.code)) {
-        const returned = await returnToYahooInboxListFromMessageView();
-        if (!returned) {
-          throw new Error(`YAHOO_INBOX_REOPEN_REQUIRED::${YAHOO_INBOX_URL}`);
-        }
-        lastReason = `时间最近的匹配邮件验证码 ${rowCode.code} 已被排除`;
-      } else {
-        // === [區塊 2.4] 成功提取並返回結果 ===
-        log(`Yahoo：已按邮件时间命中最新验证码 code=${rowCode.code} timestamp=${new Date(rowTimestamp || Date.now()).toISOString()}`, 'info');
-        return {
-          ok: true,
-          code: rowCode.code,
-          emailTimestamp: rowTimestamp || Date.now(),
-          preview: previewText.slice(0, 200),
-        };
-      }
-    }
-
-    // === [區塊 2.5] 輪詢失敗時的等待延遲 ===
-    if (attempt < maxAttempts) {
-      await addSoftInboxPollDelay(intervalMs, attempt, maxAttempts, lastReason);
-    }
+  if (!topRow) {
+    log(`Yahoo：步骤 ${step} 未找到可见的收件箱顶部邮件行。`, 'warn');
+    return {
+      ok: false,
+      code: null,
+      reason: '未找到收件箱顶部邮件行',
+      preview: '',
+      emailTimestamp: Date.now(),
+    };
   }
 
-  // === [區塊 3] 輪詢超時拋出錯誤 ===
-  throw new Error(`步骤 ${step}：未在 Yahoo 邮箱中找到新的匹配验证码。最后原因：${lastReason}`);
+  const rowText = getRowText(topRow);
+  const topRowTimestamp = getRowTimestamp(topRow) || Date.now();
+  log(`Yahoo：顶部邮件摘要=${rowText.slice(0, 200) || '(empty)'} timestamp=${topRowTimestamp}`, 'warn');
+  if (!rowText) {
+    log(`Yahoo：步骤 ${step} 的顶部邮件行没有可读取文本。`, 'warn');
+    return {
+      ok: false,
+      code: null,
+      reason: '收件箱顶部邮件没有可读取文本',
+      preview: '',
+      emailTimestamp: getRowTimestamp(topRow) || Date.now(),
+      topMessageFingerprint: '',
+    };
+  }
+
+  const rowCode = getLatestLqxCodeFromRow(topRow)
+    || getTopRowInlineCode(topRow)
+    || extractSixDigitCodeFromLatestRow(topRow);
+  const filterMatched = rowMatchesFilters(rowText, payload);
+  const topRowCodeFallbackMatched = Boolean(payload.yahooTopRowOnly && rowCode?.code);
+
+  if (!filterMatched && !topRowCodeFallbackMatched) {
+    log(`Yahoo：步骤 ${step} 的顶部邮件既未命中过滤条件，也未直接提取到验证码。`, 'warn');
+    return {
+      ok: false,
+      code: null,
+      reason: '当前收件箱顶部邮件既未命中过滤条件，也未直接提取到验证码',
+      preview: rowText.slice(0, 200),
+      emailTimestamp: getRowTimestamp(topRow) || Date.now(),
+      topMessageFingerprint: buildYahooTopMessageFingerprint(topRow, rowText, null, topRowTimestamp),
+    };
+  }
+
+  if (!rowCode?.code) {
+    log(`Yahoo：步骤 ${step} 的顶部目标邮件中还没有读到 6 位验证码。`, 'warn');
+    return {
+      ok: false,
+      code: null,
+      reason: '收件箱顶部目标邮件中未提取到验证码',
+      preview: rowText.slice(0, 200),
+      emailTimestamp: getRowTimestamp(topRow) || Date.now(),
+      topMessageFingerprint: buildYahooTopMessageFingerprint(topRow, rowText, null, topRowTimestamp),
+    };
+  }
+
+  if (!filterMatched && topRowCodeFallbackMatched) {
+    log(`Yahoo：步骤 ${step} 的顶部邮件未命中过滤条件，但已在顶部行直接提取到验证码 ${rowCode.code}，按顶部验证码兜底候选继续判定。`, 'warn');
+  }
+
+  const freshness = evaluateYahooTopMessageFreshness(topRow, rowText, rowCode, topRowTimestamp, payload, filterMatched);
+  if (!freshness.freshnessMatched) {
+    log(`Yahoo：步骤 ${step} 的顶部验证码 ${rowCode.code} 缺少本轮新鲜度证据。reason=${freshness.freshnessReason} fingerprintChanged=${freshness.fingerprintChanged} previousTopFingerprint=${freshness.previousTopMessageFingerprint || '(none)'} requestedAt=${freshness.requestedAt} previousAcceptedEmailTimestamp=${freshness.previousAcceptedEmailTimestamp}`, 'warn');
+    return {
+      ok: false,
+      code: null,
+      reason: `顶部验证码存在，但缺少本轮新邮件证据：${freshness.freshnessReason}`,
+      preview: rowCode.text ? rowCode.text.slice(0, 200) : rowText.slice(0, 200),
+      emailTimestamp: getRowTimestamp(topRow) || Date.now(),
+      topMessageFingerprint: freshness.topMessageFingerprint,
+    };
+  }
+
+  if (excludedCodeSet.has(rowCode.code)) {
+    log(`Yahoo：步骤 ${step} 的顶部验证码 ${rowCode.code} 已被排除。`, 'warn');
+    return {
+      ok: false,
+      code: null,
+      reason: `收件箱顶部验证码 ${rowCode.code} 已被排除`,
+      preview: rowCode.text ? rowCode.text.slice(0, 200) : rowText.slice(0, 200),
+      emailTimestamp: getRowTimestamp(topRow) || Date.now(),
+      topMessageFingerprint: freshness.topMessageFingerprint,
+    };
+  }
+
+  const emailTimestamp = getRowTimestamp(topRow) || Date.now();
+  log(`Yahoo：已从收件箱顶部邮件命中验证码 code=${rowCode.code} timestamp=${new Date(emailTimestamp).toISOString()} freshness=${freshness.freshnessReason} preview=${String(rowCode.text || rowText).slice(0, 180)}`, 'warn');
+  return {
+    ok: true,
+    code: rowCode.code,
+    emailTimestamp,
+    preview: (rowCode.text || rowText).slice(0, 200),
+    topMessageFingerprint: freshness.topMessageFingerprint,
+    freshnessReason: freshness.freshnessReason,
+  };
 }
 
-/**
- * 對疑似一次性郵箱設置區塊進行評分，用於精確定位 DOM
- */
+// 给一次性邮箱设置区域打分，帮助定位正确的卡片容器。
 function scoreDisposableAliasSection(node) {
   if (!(node instanceof HTMLElement) || !isVisibleElement(node)) return -Infinity;
   const text = normalizeLowerText(node.innerText || node.textContent || '');
@@ -856,9 +945,7 @@ function scoreDisposableAliasSection(node) {
   return score;
 }
 
-/**
- * 尋找頁面中的一次性電子郵件地址設置區塊
- */
+// 找到 Yahoo 一次性邮箱设置区域的主容器。
 function findDisposableAliasSection() {
   const heading = Array.from(document.querySelectorAll('h1, h2, h3, h4, div, span')).find((node) => {
     const text = normalizeLowerText(node.innerText || node.textContent || '');
@@ -883,9 +970,7 @@ function findDisposableAliasSection() {
     .sort((left, right) => right.score - left.score)[0]?.node || null;
 }
 
-/**
- * 從給定節點向上尋找並返回合適的別名郵箱卡片容器
- */
+// 在祖先链里找最贴近的一次性邮箱卡片。
 function findTightAliasCard(node) {
   if (!(node instanceof HTMLElement)) return null;
   const chain = [];
@@ -909,9 +994,7 @@ function findTightAliasCard(node) {
   })[0] || node;
 }
 
-/**
- * 等待別名郵箱列表加載完成並保持穩定
- */
+// 等待一次性邮箱列表稳定后再继续操作。
 async function waitForAliasListStable(timeoutMs = 2500) {
   const startedAt = Date.now();
   let lastSignature = '';
@@ -931,9 +1014,7 @@ async function waitForAliasListStable(timeoutMs = 2500) {
   return collectAliasItems().map((node) => extractAliasEmailFromItem(node)).filter(Boolean);
 }
 
-/**
- * 收集當前頁面上所有舊的別名郵箱項目節點
- */
+// 收集当前页面可见的一次性邮箱条目。
 function collectAliasItems() {
   const section = findDisposableAliasSection();
   const scope = section || document;
@@ -990,9 +1071,7 @@ function collectAliasItems() {
   return unique;
 }
 
-/**
- * 根據郵箱地址尋找對應的別名郵箱項目
- */
+// 按邮箱地址查找对应的一次性邮箱条目。
 function findAliasItemByEmail(email = '') {
   const normalizedEmail = normalizeLowerText(email).replace(/\s+/g, '');
   if (!normalizedEmail) return null;
@@ -1010,18 +1089,14 @@ function findAliasItemByEmail(email = '') {
   return collectAliasItems().find((node) => extractAliasEmailFromItem(node) === normalizedEmail) || null;
 }
 
-/**
- * 從 DOM 節點文本中提取出別名郵箱地址
- */
+// 从条目文本中抽取一次性邮箱地址。
 function extractAliasEmailFromItem(item) {
   const text = normalizeText(item.innerText || item.textContent || '');
   const match = text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
   return match ? match[0].toLowerCase() : '';
 }
 
-/**
- * 模擬滑鼠懸停的一系列事件
- */
+// 派发一组悬停事件，模拟鼠标移入目标元素。
 function dispatchHoverSequence(target, x, y) {
   if (!target) return;
   target.dispatchEvent(new MouseEvent('pointerover', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
@@ -1030,9 +1105,7 @@ function dispatchHoverSequence(target, x, y) {
   target.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
 }
 
-/**
- * 模擬滑鼠點擊的一系列事件
- */
+// 派发一组点击事件，尽量模拟真实鼠标点击。
 function dispatchClickSequence(target, x, y) {
   if (!target) return false;
   dispatchHoverSequence(target, x, y);
@@ -1047,9 +1120,7 @@ function dispatchClickSequence(target, x, y) {
   return true;
 }
 
-/**
- * 從別名編輯面板中提取出郵箱地址
- */
+// 从编辑面板文本里提取邮箱地址。
 function extractEditorPanelEmail(panel) {
   if (!panel) return '';
   const text = normalizeText(panel.innerText || panel.textContent || '');
@@ -1057,9 +1128,7 @@ function extractEditorPanelEmail(panel) {
   return match ? match[0].toLowerCase() : '';
 }
 
-/**
- * 尋找指定郵箱的別名編輯面板
- */
+// 定位指定一次性邮箱的编辑面板。
 function findAliasEditorPanel(email = '') {
   const normalizedEmail = normalizeLowerText(email).replace(/\s+/g, '');
   const panels = Array.from(document.querySelectorAll('section, div, aside, article')).filter((node) => {
@@ -1078,9 +1147,7 @@ function findAliasEditorPanel(email = '') {
   })[0] || null;
 }
 
-/**
- * 在滑鼠懸停的別名項目上尋找行內的刪除按鈕
- */
+// 在悬停后的条目中寻找隐藏的删除按钮。
 function findHoveredAliasDeleteButton(item) {
   const itemRect = item.getBoundingClientRect();
   const localCandidates = Array.from(item.querySelectorAll('button, [role="button"], span, div, svg')).map((node) => {
@@ -1121,9 +1188,7 @@ function findHoveredAliasDeleteButton(item) {
   }) || null;
 }
 
-/**
- * 尋找面板中的「移除地址」按鈕
- */
+// 在编辑面板内寻找“移除地址”按钮。
 function findRemoveAddressButton(panel) {
   const scope = panel || document;
   const textNodes = Array.from(scope.querySelectorAll('button, [role="button"], a, span, div')).filter((node) => {
@@ -1149,9 +1214,7 @@ function findRemoveAddressButton(panel) {
   })[0] || null;
 }
 
-/**
- * 尋找節點中心或周圍可點擊的目標元素
- */
+// 找到节点中心点附近真正可点击的命中目标。
 function findClickableTargetAtCenter(node) {
   if (!node || typeof node.getBoundingClientRect !== 'function') {
     return null;
@@ -1173,9 +1236,7 @@ function findClickableTargetAtCenter(node) {
   return null;
 }
 
-/**
- * 嘗試選中某個別名項目並打開其編輯面板
- */
+// 选择某个一次性邮箱条目并打开其编辑面板。
 async function selectAliasItemForEditing(item, email = '') {
   const normalizedEmail = normalizeLowerText(email).replace(/\s+/g, '');
 
@@ -1236,9 +1297,7 @@ async function selectAliasItemForEditing(item, email = '') {
   return null;
 }
 
-/**
- * 獲取符合特定文本正則的對話框元素
- */
+// 按文本模式筛选可能的对话框候选项。
 function getDialogCandidates(pattern) {
   return Array.from(document.querySelectorAll('[role="dialog"], dialog, [aria-modal="true"], div')).filter((node) => {
     if (!isVisibleElement(node)) return false;
@@ -1260,23 +1319,17 @@ function getDialogCandidates(pattern) {
   });
 }
 
-/**
- * 尋找包含特定文本的對話框
- */
+// 直接按文本模式取第一个匹配到的对话框。
 function findDialogByText(pattern) {
   return getDialogCandidates(pattern)[0] || null;
 }
 
-/**
- * 尋找可見的「達到極限」提示對話框
- */
+// 查找“达到极限”之类的提示弹窗。
 function findVisibleDialog() {
   return findDialogByText(/你已经达到极限了|达到极限|limit|upgrade|升级/);
 }
 
-/**
- * 尋找刪除確認對話框
- */
+// 查找一次性邮箱删除确认弹窗。
 function findDeleteConfirmDialog() {
   const candidates = getDialogCandidates(/删除.*@yahoo\.com|这将从您的一次性电子邮件地址列表中删除|remove.*@yahoo\.com|delete.*@yahoo\.com/);
   return candidates.find((node) => {
@@ -1285,9 +1338,7 @@ function findDeleteConfirmDialog() {
   }) || candidates[0] || null;
 }
 
-/**
- * 如果存在「達到極限」等提示對話框，嘗試將其關閉
- */
+// 如果出现“达到极限”提示弹窗就尝试关闭。
 async function closeLimitDialogIfPresent() {
   const dialog = findVisibleDialog();
   if (!dialog) {
@@ -1330,9 +1381,7 @@ async function closeLimitDialogIfPresent() {
   return false;
 }
 
-/**
- * 尋找對話框內的刪除確認按鈕
- */
+// 在删除确认弹窗中定位确认删除按钮。
 function findDeleteConfirmButton(dialog) {
   if (!dialog) return null;
 
@@ -1388,9 +1437,7 @@ function findDeleteConfirmButton(dialog) {
   })[0] || null;
 }
 
-/**
- * 檢查是否出現刪除確認對話框並進行點擊確認
- */
+// 如果删除确认弹窗出现，就点击确认按钮完成删除。
 async function confirmDeleteDialogIfPresent(email = '') {
   const normalizedEmail = normalizeLowerText(email);
   let dialog = null;
@@ -1432,9 +1479,7 @@ async function confirmDeleteDialogIfPresent(email = '') {
   return true;
 }
 
-/**
- * 對指定的別名項目執行刪除操作（支援行內刪除及編輯面板刪除）
- */
+// 删除单个一次性邮箱条目，优先走行内删除，失败再走编辑面板。
 async function clickDeleteForAliasItem(item) {
   const email = extractAliasEmailFromItem(item);
   log(`Yahoo：准备删除旧一次性邮箱 ${email || '(unknown)'}`, 'info');
@@ -1515,9 +1560,7 @@ async function clickDeleteForAliasItem(item) {
   return true;
 }
 
-/**
- * 遍歷並刪除所有舊的一次性別名郵箱
- */
+// 逐个删除旧的一次性邮箱，直到不再需要清理为止。
 async function deleteAllOldAliases() {
   const deleted = [];
   for (let round = 0; round < 10; round += 1) {
@@ -1565,9 +1608,7 @@ async function deleteAllOldAliases() {
   return deleted;
 }
 
-/**
- * 隨機生成別名前綴（預設長度10）
- */
+// 生成一个默认的一次性邮箱前缀。
 function generateAliasPrefix(length = 10) {
   const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
   let output = '';
@@ -1577,9 +1618,7 @@ function generateAliasPrefix(length = 10) {
   return output;
 }
 
-/**
- * 根據正則模式在範圍內尋找按鈕
- */
+// 在指定范围内按文本匹配查找可见按钮。
 function findYahooButtonByText(patterns = [], root = document) {
   return Array.from(root.querySelectorAll('button, [role="button"], a, span')).find((node) => {
     const text = normalizeLowerText(node.getAttribute?.('aria-label') || node.textContent || node.title || '');
@@ -1587,9 +1626,7 @@ function findYahooButtonByText(patterns = [], root = document) {
   }) || null;
 }
 
-/**
- * 尋找一次性郵箱創建面板
- */
+// 查找 Yahoo 创建一次性邮箱的右侧面板。
 function findYahooCreatePanel() {
   const panels = Array.from(document.querySelectorAll('section, div, aside, article, [role="dialog"], dialog')).filter((node) => {
     if (!isVisibleElement(node)) return false;
@@ -1613,9 +1650,7 @@ function findYahooCreatePanel() {
   })[0] || null;
 }
 
-/**
- * 尋找創建別名時的關鍵詞輸入框
- */
+// 查找创建面板里的一次性邮箱输入框。
 function findYahooAliasInput() {
   const panel = findYahooCreatePanel();
   const scopes = [panel, document].filter(Boolean);
@@ -1661,9 +1696,7 @@ function findYahooAliasInput() {
   return null;
 }
 
-/**
- * 尋找一次性郵箱設置區塊的標題
- */
+// 查找一次性邮箱设置区域的标题节点。
 function findYahooDisposableSectionHeading() {
   const candidates = Array.from(document.querySelectorAll('h1, h2, h3, h4, div, span')).filter((node) => {
     if (!(node instanceof HTMLElement) || !isVisibleElement(node)) return false;
@@ -1678,9 +1711,7 @@ function findYahooDisposableSectionHeading() {
   })[0] || null;
 }
 
-/**
- * 尋找「添加一次性郵箱」按鈕
- */
+// 查找新增一次性邮箱的“添加”按钮。
 function findYahooDisposableAddButton() {
   const buttonSelectors = 'button, [role="button"], a, span, div';
   const section = findDisposableAliasSection();
@@ -1751,9 +1782,7 @@ function findYahooDisposableAddButton() {
   ]);
 }
 
-/**
- * 核心流程：在 Yahoo 設置頁創建新的臨時別名郵箱
- */
+// 创建 Yahoo 临时邮箱，并返回新生成的地址。
 async function handleCreateYahooTempAlias(payload) {
   // === [區塊 1] 進入設置頁面與環境檢查 ===
   log('Yahoo：已进入创建临时邮箱流程', 'info');

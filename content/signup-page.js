@@ -23,6 +23,8 @@ if (document.documentElement.getAttribute(SIGNUP_PAGE_LISTENER_SENTINEL) !== '1'
       || message.type === 'RESEND_VERIFICATION_CODE'
       || message.type === 'ENSURE_SIGNUP_ENTRY_READY'
       || message.type === 'ENSURE_SIGNUP_PASSWORD_PAGE_READY'
+      || message.type === 'WAIT_FOR_VERIFICATION_SUBMIT_OUTCOME'
+      || message.type === 'GET_SIGNUP_VERIFICATION_STATE'
     ) {
       resetStopState();
       handleCommand(message).then((result) => {
@@ -80,6 +82,10 @@ async function handleCommand(message) {
       return await ensureSignupEntryReady();
     case 'ENSURE_SIGNUP_PASSWORD_PAGE_READY':
       return await ensureSignupPasswordPageReady();
+    case 'WAIT_FOR_VERIFICATION_SUBMIT_OUTCOME':
+      return await waitForVerificationSubmitOutcome(message.step, message.payload?.timeoutMs);
+    case 'GET_SIGNUP_VERIFICATION_STATE':
+      return serializeSignupVerificationState(inspectSignupVerificationState());
     case 'STEP8_FIND_AND_CLICK':
       return await step8_findAndClick();
     case 'STEP8_GET_STATE':
@@ -207,8 +213,10 @@ function isEmailVerificationPage() {
 }
 
 async function resendVerificationCode(step, timeout = 45000) {
+  log(`步骤 ${step}：开始执行认证页重新发送验证码逻辑，当前 URL=${location.href} timeout=${timeout}`, 'warn');
   if (step === 8) {
     await waitForLoginVerificationPageReady();
+    log(`步骤 ${step}：登录验证码页面已就绪，准备点击重新发送。`, 'info');
   }
 
   const start = Date.now();
@@ -218,39 +226,35 @@ async function resendVerificationCode(step, timeout = 45000) {
   while (Date.now() - start < timeout) {
     throwIfStopped();
 
-    // Check for 405 error page and recover by clicking "Try again"
     if (is405MethodNotAllowedPage()) {
+      log(`步骤 ${step}：当前正处于 405 页面，直接执行重试恢复。`, 'warn');
       await handle405ResendError(step, timeout - (Date.now() - start));
-      // After recovery, loop back to find the resend button again
       loggedWaiting = false;
       continue;
     }
 
     action = findResendVerificationCodeTrigger({ allowDisabled: true });
 
+    if (action) {
+      log(`步骤 ${step}：已找到重新发送按钮 text=${getActionText(action)} enabled=${isActionEnabled(action)} URL=${location.href}`, 'info');
+    }
+
     if (action && isActionEnabled(action)) {
+      const buttonText = getActionText(action);
       log(`步骤 ${step}：重新发送验证码按钮已可用。`);
       await humanPause(350, 900);
       simulateClick(action);
-      await sleep(1200);
-
-      // After clicking resend, check if 405 error appeared
-      if (is405MethodNotAllowedPage()) {
-        log(`步骤 ${step}：点击重新发送后出现 405 错误，正在恢复...`, 'warn');
-        await handle405ResendError(step, timeout - (Date.now() - start));
-        loggedWaiting = false;
-        continue;
-      }
-
+      log(`步骤 ${step}：已点击重新发送验证码按钮 text=${buttonText}；点击后即视为已触发重发，不再等待页面异步响应，避免因页面跳转/405 重试导致消息通道提前关闭。`, 'warn');
       return {
         resent: true,
-        buttonText: getActionText(action),
+        buttonText,
+        navigationMayOccur: true,
       };
     }
 
     if (action && !loggedWaiting) {
       loggedWaiting = true;
-      log(`步骤 ${step}：正在等待重新发送验证码按钮变为可点击...`);
+      log(`步骤 ${step}：已找到重新发送验证码按钮，但当前不可点击，正在等待按钮可用...`, 'warn');
     }
 
     await sleep(250);
@@ -265,13 +269,15 @@ function is405MethodNotAllowedPage() {
 }
 
 async function handle405ResendError(step, remainingTimeout = 30000) {
-  await recoverCurrentAuthRetryPage({
+  log(`步骤 ${step}：检测到 405/重试页，直接点击 Try again 恢复即可。`, 'warn');
+  const recoveryResult = await recoverCurrentAuthRetryPage({
     logLabel: `步骤 ${step}：检测到 405 错误页面，正在点击“重试”恢复`,
     pathPatterns: [],
     step,
     timeoutMs: Math.max(1000, remainingTimeout),
   });
-  log(`步骤 ${step}：405 错误已恢复，页面已返回验证码页面。`);
+  log(`步骤 ${step}：405 错误已恢复，页面已返回验证码页面。recovered=${Boolean(recoveryResult?.recovered)} clickCount=${Number(recoveryResult?.clickCount) || 0} url=${recoveryResult?.url || location.href}`, 'warn');
+  return recoveryResult;
 }
 
 // ============================================================
@@ -882,7 +888,7 @@ const ADD_PHONE_PAGE_PATTERN = /add[\s-]*phone|添加手机号|手机号码|手�
 const STEP5_SUBMIT_ERROR_PATTERN = /无法根据该信息创建帐户|请重试|unable\s+to\s+create\s+(?:your\s+)?account|couldn'?t\s+create\s+(?:your\s+)?account|something\s+went\s+wrong|invalid\s+(?:birthday|birth|date)|生日|出生日期/i;
 const AUTH_TIMEOUT_ERROR_TITLE_PATTERN = /糟糕，出错了|something\s+went\s+wrong|oops/i;
 const AUTH_TIMEOUT_ERROR_DETAIL_PATTERN = /operation\s+timed\s+out|timed\s+out|请求超时|操作超时/i;
-const AUTH_ROUTE_ERROR_PATTERN = /405\s+method\s+not\s+allowed|route\s+error.*405/i;
+const AUTH_ROUTE_ERROR_PATTERN = /405\s+method\s+not\s+allowed|route\s+error.*405|email[-_\s]*verification.*(?:action|route).*missing/i;
 const SIGNUP_USER_ALREADY_EXISTS_ERROR_PREFIX = 'SIGNUP_USER_ALREADY_EXISTS::';
 const SIGNUP_EMAIL_EXISTS_PATTERN = /与此电子邮件地址相关联的帐户已存在|account\s+associated\s+with\s+this\s+email\s+address\s+already\s+exists|email\s+address.*already\s+exists/i;
 
@@ -1229,11 +1235,11 @@ function getAuthRetryButton({ allowDisabled = false } = {}) {
     return direct;
   }
 
-  const candidates = document.querySelectorAll('button, [role="button"]');
+  const candidates = document.querySelectorAll('button, a, [role="button"], [role="link"], input[type="button"], input[type="submit"]');
   return Array.from(candidates).find((el) => {
     if (!isVisibleElement(el) || (!allowDisabled && !isActionEnabled(el))) return false;
     const text = getActionText(el);
-    return /重试|try\s+again/i.test(text);
+    return /重试|try\s+again|\bretry\b/i.test(text);
   }) || null;
 }
 
@@ -1445,7 +1451,7 @@ function getLoginSubmitButton({ allowDisabled = false } = {}) {
 }
 
 function inspectLoginAuthState() {
-  const retryState = getLoginTimeoutErrorPageState();
+  const retryState = getLoginTimeoutErrorPageState() || getCurrentAuthRetryPageState('auth');
   const verificationTarget = getVerificationCodeTarget();
   const passwordInput = getLoginPasswordInput();
   const emailInput = getLoginEmailInput();
@@ -1582,12 +1588,29 @@ async function waitForKnownLoginAuthState(timeout = 15000) {
 async function waitForLoginVerificationPageReady(timeout = 10000) {
   const start = Date.now();
   let snapshot = inspectLoginAuthState();
+  let recoveryCount = 0;
+  const maxRecoveryCount = 3;
 
   while (Date.now() - start < timeout) {
     throwIfStopped();
     snapshot = inspectLoginAuthState();
     if (snapshot.state === 'verification_page') {
       return snapshot;
+    }
+    if (snapshot.state === 'login_timeout_error_page') {
+      if (recoveryCount >= maxRecoveryCount) {
+        break;
+      }
+      recoveryCount += 1;
+      log(`步骤 8：检测到登录验证码页前的 405/重试页，正在自动恢复（${recoveryCount}/${maxRecoveryCount}）...`, 'warn');
+      await recoverCurrentAuthRetryPage({
+        flow: 'auth',
+        logLabel: '步骤 8：检测到登录验证码页前的认证重试页，正在点击“重试”恢复',
+        step: 8,
+        timeoutMs: Math.max(3000, timeout - (Date.now() - start)),
+      });
+      await sleep(300);
+      continue;
     }
     if (snapshot.state !== 'unknown') {
       break;
@@ -1846,7 +1869,12 @@ function inspectSignupVerificationState() {
   }
 
   if (isVerificationPageStillVisible()) {
-    return { state: 'verification' };
+    const verificationTarget = getVerificationCodeTarget();
+    return {
+      state: 'verification',
+      verificationTarget,
+      hasVerificationTarget: Boolean(verificationTarget),
+    };
   }
 
   if (isSignupEmailAlreadyExistsPage()) {
@@ -1863,6 +1891,18 @@ function inspectSignupVerificationState() {
   }
 
   return { state: 'unknown' };
+}
+
+function serializeSignupVerificationState(snapshot = inspectSignupVerificationState()) {
+  return {
+    state: snapshot?.state || 'unknown',
+    hasVerificationTarget: Boolean(snapshot?.hasVerificationTarget || snapshot?.verificationTarget),
+    hasPasswordInput: Boolean(snapshot?.passwordInput),
+    hasSubmitButton: Boolean(snapshot?.submitButton),
+    retryPage: snapshot?.state === 'error',
+    userAlreadyExistsBlocked: Boolean(snapshot?.userAlreadyExistsBlocked),
+    url: location.href,
+  };
 }
 
 async function waitForSignupVerificationTransition(timeout = 5000) {
@@ -1971,7 +2011,7 @@ async function waitForVerificationSubmitOutcome(step, timeout) {
   while (Date.now() - start < resolvedTimeout) {
     throwIfStopped();
 
-    const retryFlow = step === 4 ? 'signup' : 'login';
+    const retryFlow = step === 4 ? 'signup' : 'auth';
     const retryState = getCurrentAuthRetryPageState(retryFlow);
     if (retryState?.userAlreadyExistsBlocked) {
       throw createSignupUserAlreadyExistsError();
@@ -2141,6 +2181,7 @@ async function fillVerificationCode(step, payload) {
     if (is405MethodNotAllowedPage()) {
       log(`步骤 ${step}：检测到 405 错误页面，正在恢复...`, 'warn');
       await handle405ResendError(step, 30000);
+      await sleep(1200);
       continue;
     }
 
@@ -2157,6 +2198,7 @@ async function fillVerificationCode(step, payload) {
       if (is405MethodNotAllowedPage() && retry < maxRetries) {
         log(`步骤 ${step}：未找到验证码输入框且页面出现 405 错误，正在恢复...`, 'warn');
         await handle405ResendError(step, 30000);
+        await sleep(1200);
         continue;
       }
 

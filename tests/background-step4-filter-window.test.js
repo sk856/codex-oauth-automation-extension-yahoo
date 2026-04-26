@@ -123,10 +123,11 @@ test('step 4 uses yahoo refresh-then-resend polling cycle', async () => {
 
   assert.equal(capturedOptions.requestFreshCodeFirst, false);
   assert.equal(capturedOptions.lastResendAt, 700000);
-  assert.equal(capturedOptions.intervalMs, 10000);
-  assert.equal(capturedOptions.maxAttempts, 7);
+  assert.equal(capturedOptions.intervalMs, 5000);
+  assert.equal(capturedOptions.maxAttempts, 4);
+  assert.equal(capturedOptions.maxResendRequests, 14);
   assert.equal(capturedOptions.keepRefreshingUntilCode, false);
-  assert.equal(capturedOptions.resendIntervalMs, 60000);
+  assert.equal(capturedOptions.resendIntervalMs, 15000);
 });
 
 test('step 4 does not request a fresh code first for Cloudflare temp mail', async () => {

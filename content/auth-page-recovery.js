@@ -36,13 +36,13 @@
         return direct;
       }
 
-      const candidates = document.querySelectorAll('button, [role="button"]');
+      const candidates = document.querySelectorAll('button, a, [role="button"], [role="link"], input[type="button"], input[type="submit"]');
       return Array.from(candidates).find((element) => {
         if (!isVisibleElement(element) || (!allowDisabled && !isActionEnabled(element))) {
           return false;
         }
         const text = typeof getActionText === 'function' ? getActionText(element) : '';
-        return /重试|try\s+again/i.test(text);
+        return /重试|try\s+again|\bretry\b/i.test(text);
       }) || null;
     }
 

@@ -4,6 +4,81 @@ const fs = require('node:fs');
 
 const source = fs.readFileSync('content/yahoo-mail.js', 'utf8');
 
+function loadYahooMailHelpers() {
+  class FakeHTMLElement {
+    constructor(attrs = {}, options = {}) {
+      this._attrs = { ...attrs };
+      this.dataset = { ...(options.dataset || {}) };
+      this._query = options.query || {};
+      this.innerText = options.innerText || '';
+      this.textContent = options.textContent || this.innerText;
+    }
+
+    getAttribute(name) {
+      return this._attrs[name] ?? null;
+    }
+
+    querySelector(selector) {
+      return this._query[selector] || null;
+    }
+
+    querySelectorAll() {
+      return [];
+    }
+
+    getBoundingClientRect() {
+      return { width: 100, height: 20, top: 0, left: 0, right: 100, bottom: 20 };
+    }
+  }
+
+  class FakeHTMLInputElement extends FakeHTMLElement {}
+  class FakeHTMLTextAreaElement extends FakeHTMLElement {}
+  class FakeSVGElement extends FakeHTMLElement {}
+  class FakeMouseEvent {}
+  class FakeInputEvent {}
+
+  const fakeChrome = { runtime: { onMessage: { addListener: () => {} } } };
+  const fakeDocument = {
+    body: { innerText: '', textContent: '' },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    elementFromPoint: () => null,
+  };
+  const fakeWindow = { innerWidth: 1920, innerHeight: 1080 };
+  const fakeHistory = { length: 1, back: () => {} };
+  const fakeLocation = {
+    href: 'https://mail.yahoo.com/n/inbox/all',
+    origin: 'https://mail.yahoo.com',
+  };
+
+  const helpers = new Function(
+    'chrome', 'console', 'location', 'document', 'window', 'history', 'URL',
+    'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'SVGElement',
+    'MouseEvent', 'InputEvent', 'getComputedStyle',
+    `${source}; return { normalizeYahooFingerprintText, buildYahooTopMessageFingerprint, evaluateYahooTopMessageFreshness, extractVerificationCode };`
+  )(
+    fakeChrome,
+    { log: () => {} },
+    fakeLocation,
+    fakeDocument,
+    fakeWindow,
+    fakeHistory,
+    URL,
+    FakeHTMLElement,
+    FakeHTMLInputElement,
+    FakeHTMLTextAreaElement,
+    FakeSVGElement,
+    FakeMouseEvent,
+    FakeInputEvent,
+    () => ({ display: 'block', visibility: 'visible' })
+  );
+
+  return {
+    ...helpers,
+    FakeHTMLElement,
+  };
+}
+
 test('yahoo mail content avoids direct location href jumps and uses reopen signals', () => {
   assert.match(source, /YAHOO_INBOX_REOPEN_REQUIRED::/);
   assert.match(source, /YAHOO_SETTINGS_REOPEN_REQUIRED::/);
@@ -11,37 +86,113 @@ test('yahoo mail content avoids direct location href jumps and uses reopen signa
   assert.doesNotMatch(source, /location\.href\s*=\s*YAHOO_SETTINGS_URL/);
 });
 
-test('yahoo mail content keeps time-based picking and uses qq-like refresh rhythm', () => {
+test('yahoo mail content keeps inbox refresh pinned to the all inbox path instead of exact query string', () => {
   assert.match(source, /const YAHOO_INBOX_URL = 'https:\/\/mail\.yahoo\.com\/n\/inbox\/all\?listFilter=ALL_INBOX';/);
   assert.match(source, /async function refreshInbox\(attempt\)/);
-  assert.match(source, /const targetUrl = normalizeComparableYahooUrl\(YAHOO_INBOX_URL\);/);
   assert.match(source, /const currentUrl = normalizeComparableYahooUrl\(location\.href\);/);
-  assert.match(source, /currentUrl !== targetUrl/);
-  assert.match(source, /YAHOO_INBOX_REOPEN_REQUIRED::\$\{YAHOO_INBOX_URL\}/);
+  assert.match(source, /if \(!isYahooInboxPage\(currentUrl\)\)/);
   assert.match(source, /await refreshYahooInboxList\(attempt\);/);
-  assert.match(source, /if \(attempt > 1\) \{/);
-  assert.match(source, /await refreshInbox\(attempt\);/);
-  assert.match(source, /await addSoftInboxPollDelay\(intervalMs, attempt, maxAttempts, lastReason\)/);
-  assert.match(source, /const keepRefreshingUntilCode = payload\.keepRefreshingUntilCode !== false;/);
 });
 
-test('yahoo mail content triggers spa inbox refresh during polling', () => {
-  assert.match(source, /async function refreshYahooInboxList\(attempt\)/);
-  assert.match(source, /a\[data-test-folder-name="Inbox"\], a\[href\*="\\\/n\\\/inbox"\]/);
-  assert.match(source, /button\[data-test-id="icon-btn-refresh"\]/);
+test('yahoo mail content treats /n/inbox/all with any query as yahoo inbox page', () => {
+  assert.match(source, /const isAllInboxPath = \^\\\/n\\\/inbox\\\/all\\\/?\$\/i\.test\(parsed\.pathname \|\| ''\);/);
+  assert.doesNotMatch(source, /parsed\.searchParams\.get\('listFilter'\)/);
 });
 
-test('yahoo latest mail row lookup falls back to generic message rows', () => {
-  assert.match(source, /function getLatestYahooCodeRow\(\) \{[\s\S]*const rows = getMessageRows\(\);/);
+test('yahoo mail content adds explicit top-message freshness evaluation', () => {
+  assert.match(source, /function buildYahooTopMessageFingerprint\(row, rowText, rowCode, rowTimestamp\)/);
+  assert.match(source, /function evaluateYahooTopMessageFreshness\(row, rowText, rowCode, rowTimestamp, payload = \{\}, filterMatched = false\)/);
+  assert.match(source, /previousTopMessageFingerprint/);
+  assert.match(source, /previousAcceptedEmailTimestamp/);
+  assert.match(source, /requestedAt/);
+  assert.match(source, /freshnessMatched/);
+  assert.match(source, /topMessageFingerprint/);
 });
 
-test('yahoo verification flow keeps time-based mail selection and can open body without deleting inbox mails', () => {
-  assert.match(source, /function pickNewestMatchingYahooCode\(rows, payload, filterAfterTimestamp, excludedCodeSet\)/);
-  assert.match(source, /const newestMatch = pickNewestMatchingYahooCode\(rows, payload, filterAfterTimestamp, excludedCodeSet\);/);
-  assert.match(source, /return right\.rowTimestamp - left\.rowTimestamp;/);
-  assert.match(source, /const bodyText = await openRowAndReadText\(latestRow\);/);
-  assert.match(source, /const extracted = extractVerificationCode\(bodyText\);/);
-  assert.doesNotMatch(source, /await deleteMailRow\(latestRow, `读取验证码 \$\{rowCode\.code\}`\);/);
+test('yahoo fingerprint ignores volatile relative-time text changes on the same top mail', () => {
+  const { FakeHTMLElement, buildYahooTopMessageFingerprint } = loadYahooMailHelpers();
+  const row = new FakeHTMLElement(
+    { 'data-id': 'msg-1', 'data-test-id': 'row-1' },
+    {
+      query: {
+        'a[href]': { getAttribute: () => '/d/msg-1' },
+        'time, [datetime]': { getAttribute: () => '2026-04-26T01:23:45Z' },
+      },
+    }
+  );
+
+  const fp1 = buildYahooTopMessageFingerprint(row, 'OpenAI verification code 123456 1 minute ago', { code: '123456' }, 0);
+  const fp2 = buildYahooTopMessageFingerprint(row, 'OpenAI verification code 123456 2 minutes ago', { code: '123456' }, 0);
+  const fp3 = buildYahooTopMessageFingerprint(row, 'OpenAI verification code 123456 昨天 下午 3:21', { code: '123456' }, 0);
+
+  assert.equal(fp1, fp2);
+  assert.equal(fp2, fp3);
+});
+
+test('yahoo freshness does not accept the same top mail when only relative-time text changes', () => {
+  const { FakeHTMLElement, buildYahooTopMessageFingerprint, evaluateYahooTopMessageFreshness } = loadYahooMailHelpers();
+  const row = new FakeHTMLElement(
+    { 'data-id': 'msg-1', 'data-test-id': 'row-1' },
+    {
+      query: {
+        'a[href]': { getAttribute: () => '/d/msg-1' },
+        'time, [datetime]': { getAttribute: () => '2026-04-26T01:23:45Z' },
+      },
+    }
+  );
+
+  const previousTopMessageFingerprint = buildYahooTopMessageFingerprint(
+    row,
+    'OpenAI verification code 123456 1 minute ago',
+    { code: '123456' },
+    0
+  );
+
+  const freshness = evaluateYahooTopMessageFreshness(
+    row,
+    'OpenAI verification code 123456 2 minutes ago',
+    { code: '123456' },
+    1000,
+    {
+      previousTopMessageFingerprint,
+      previousAcceptedEmailTimestamp: 0,
+      requestedAt: 999999,
+      yahooTopRowOnly: true,
+    },
+    true
+  );
+
+  assert.equal(freshness.fingerprintChanged, false);
+  assert.equal(freshness.freshnessMatched, false);
+});
+
+test('yahoo freshness allows first top-row code candidate without filter match when no baseline exists', () => {
+  const { FakeHTMLElement, evaluateYahooTopMessageFreshness } = loadYahooMailHelpers();
+  const row = new FakeHTMLElement({ 'data-id': 'msg-2', 'data-test-id': 'row-2' });
+
+  const freshness = evaluateYahooTopMessageFreshness(
+    row,
+    'Some unexpected sender text 654321',
+    { code: '654321' },
+    0,
+    {
+      previousTopMessageFingerprint: '',
+      previousAcceptedEmailTimestamp: 0,
+      requestedAt: 999999,
+      yahooTopRowOnly: true,
+    },
+    false
+  );
+
+  assert.equal(freshness.topRowCodeFallbackMatched, true);
+  assert.equal(freshness.bootstrapFallbackAllowed, true);
+  assert.equal(freshness.freshnessMatched, true);
+});
+
+test('yahoo mail content can use top-row code as a fallback candidate when filters miss', () => {
+  assert.match(source, /const topRowCodeFallbackMatched = Boolean\(payload\.yahooTopRowOnly && rowCode\?\.code\);/);
+  assert.match(source, /if \(!filterMatched && !topRowCodeFallbackMatched\)/);
+  assert.match(source, /顶部邮件未命中过滤条件，但已在顶部行直接提取到验证码/);
 });
 
 test('yahoo content script contains delete-old-alias flow before create', () => {

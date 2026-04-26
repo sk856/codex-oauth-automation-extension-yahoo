@@ -159,6 +159,62 @@ test('auth page recovery can click retry twice before page recovers', async () =
   assert.equal(state.retryVisible, false);
 });
 
+test('auth page recovery recognizes plain Retry button text without dd action attribute', () => {
+  const state = {
+    clickCount: 0,
+    pageText: 'Route Error (405 Method Not Allowed): "Error: You made a POST request to /email-verification and action is missing"',
+    pathname: '/email-verification',
+    retryVisible: true,
+    title: '',
+  };
+
+  const retryButton = {
+    disabled: false,
+    textContent: 'Retry',
+    getAttribute(name) {
+      if (name === 'aria-disabled') return 'false';
+      return '';
+    },
+  };
+
+  global.location = {
+    pathname: state.pathname,
+    href: `https://auth.openai.com${state.pathname}`,
+  };
+  global.document = {
+    title: state.title,
+    querySelector() {
+      return null;
+    },
+    querySelectorAll() {
+      return [retryButton];
+    },
+  };
+
+  const api = createAuthPageRecovery({
+    detailPattern: /timed out/i,
+    getActionText: (element) => element?.textContent || '',
+    getPageTextSnapshot: () => state.pageText,
+    humanPause: async () => {},
+    isActionEnabled: (element) => Boolean(element) && !element.disabled && element.getAttribute('aria-disabled') !== 'true',
+    isVisibleElement: () => true,
+    log: () => {},
+    routeErrorPattern: /405\s+method\s+not\s+allowed|route\s+error.*405|email[-_\s]*verification.*(?:action|route).*missing/i,
+    simulateClick: () => {},
+    sleep: async () => {},
+    throwIfStopped: () => {},
+    titlePattern: /something went wrong/i,
+  });
+
+  const snapshot = api.getAuthTimeoutErrorPageState({
+    pathPatterns: [/\/email-verification(?:[/?#]|$)/i],
+  });
+
+  assert.equal(Boolean(snapshot), true);
+  assert.equal(snapshot.routeErrorMatched, true);
+  assert.equal(snapshot.retryEnabled, true);
+});
+
 test('auth page recovery stops after five retry clicks when page does not recover', async () => {
   const state = {
     clickCount: 0,
