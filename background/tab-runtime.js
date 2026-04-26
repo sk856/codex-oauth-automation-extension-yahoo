@@ -340,6 +340,7 @@
             files: inject,
           });
         } catch (err) {
+          await addLog(`步骤 ${message.step}：${mail.label} 消息 type=${message.type} 失败 error=${err?.message || err}`, 'warn');
           lastError = err;
           console.warn(LOG_PREFIX, `[ensureContentScriptReadyOnTab] inject attempt ${attempt} failed for ${source} tab=${tabId}: ${err?.message || err}`);
         }
@@ -371,6 +372,11 @@
         const intervalMs = Math.max(0, Number(message.payload?.intervalMs) || 0);
         return Math.max(45000, maxAttempts * intervalMs + 25000);
       }
+        if (message.type === 'YAHOO_CHECK_TOP_MESSAGE') {
+          const maxAttempts = Math.max(1, Number(message.payload?.maxAttempts) || 1);
+          const intervalMs = Math.max(0, Number(message.payload?.intervalMs) || 0);
+          return Math.max(45000, maxAttempts * intervalMs + 25000);
+        }
       if (message.type === 'FILL_CODE') return Number(message.step) === 7 ? 45000 : 30000;
       if (message.type === 'PREPARE_SIGNUP_VERIFICATION') return 45000;
       return 30000;
@@ -662,11 +668,14 @@
         );
 
         try {
-          return await sendToContentScript(
+          await addLog(`步骤 ${message.step}：准备向 ${mail.label} 发送消息 type=${message.type} responseTimeoutMs=${effectiveResponseTimeoutMs} recoveries=${recoveries}/${maxRecoveryAttempts}`, 'info');
+          const response = await sendToContentScript(
             mail.source,
             message,
             { responseTimeoutMs: effectiveResponseTimeoutMs }
           );
+          await addLog(`步骤 ${message.step}：${mail.label} 已响应消息 type=${message.type} result=${summarizeMessageResultForDebug(response)}`, 'info');
+          return response;
         } catch (err) {
           if (!isRetryableContentScriptTransportError(err)) {
             throw err;
@@ -683,12 +692,19 @@
           }
 
           recoveries += 1;
-          await reuseOrCreateTab(mail.source, mail.url, {
+          const recoveredTabId = await reuseOrCreateTab(mail.source, mail.url, {
             inject: mail.inject,
             injectSource: mail.injectSource,
             reloadIfSameUrl: true,
           });
-          await sleepOrStop(800);
+          await ensureContentScriptReadyOnTab(mail.source, recoveredTabId, {
+            inject: mail.inject,
+            injectSource: mail.injectSource,
+            timeoutMs: Math.min(15000, Math.max(3000, remainingTimeoutMs)),
+            retryDelayMs: 500,
+            logMessage: `步骤 ${message.step}：${mail.label} 内容脚本正在恢复，等待邮箱页重新就绪...`,
+          });
+          await sleepOrStop(300);
         }
       }
 

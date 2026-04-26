@@ -296,6 +296,10 @@
       throwIfStopped();
       const signupTabId = await getTabId('signup-page');
       if (!signupTabId) {
+        if (options?.allowMissingSignupTab) {
+          await addLog(`步骤 ${step}：认证页面标签页当前不可用，跳过本轮显式重新发送验证码，继续沿用当前页面状态检查邮箱。`, 'warn');
+          return Date.now();
+        }
         throw new Error('认证页面标签页已关闭，无法重新请求验证码。');
       }
 
@@ -466,7 +470,54 @@
       return fallbackUrl;
     }
 
-    async function reopenYahooMailTabIfNeeded(mail, error) {
+    async function getYahooMailTabSnapshot(mail) {
+      const source = String(mail?.source || '').trim();
+      if (!source) {
+        return { source, tabId: null, alive: false };
+      }
+
+      let tabId = null;
+      if (typeof getTabId === 'function') {
+        try {
+          tabId = await getTabId(source);
+        } catch {
+          tabId = null;
+        }
+      }
+
+      let alive = Number.isInteger(tabId);
+      if (typeof isTabAlive === 'function') {
+        try {
+          alive = await isTabAlive(source);
+        } catch {
+          alive = Number.isInteger(tabId);
+        }
+      }
+
+      return {
+        source,
+        tabId: Number.isInteger(tabId) ? tabId : null,
+        alive: Boolean(alive),
+      };
+    }
+
+    async function assertYahooMailTabAvailable(step, mail, contextLabel = '收件箱重建后') {
+      let snapshot = null;
+      for (let attempt = 1; attempt <= 5; attempt += 1) {
+        snapshot = await getYahooMailTabSnapshot(mail);
+        if (snapshot.alive && Number.isInteger(snapshot.tabId)) {
+          return snapshot;
+        }
+        if (attempt < 5) {
+          await sleepWithStop(300);
+        }
+      }
+
+      const sourceLabel = snapshot?.source || String(mail?.source || '').trim() || 'yahoo-mail';
+      throw new Error(`步骤 ${step}：Yahoo ${contextLabel}仍未能定位到可用标签页（source=${sourceLabel}，tabId=${snapshot?.tabId ?? 'null'}）。请停止当前流程后重试。`);
+    }
+
+    async function reopenYahooMailTabIfNeeded(step, mail, error) {
       const reopenUrl = parseYahooReopenRequirement(error);
       if (!reopenUrl || mail?.provider !== 'yahoo' || typeof reuseOrCreateTab !== 'function') {
         return false;
@@ -493,6 +544,7 @@
         injectSource: mail.injectSource,
       });
       await new Promise((resolve) => setTimeout(resolve, 1800));
+      await assertYahooMailTabAvailable(step, mail, '标签页重开后');
       return true;
     }
 
@@ -513,10 +565,19 @@
         url: targetUrl,
         navigateOnReuse: true,
       };
+      const logLevel = options.logLevel || 'info';
+      const snapshotBefore = await getYahooMailTabSnapshot(normalizedMail);
+      const hasReusableTab = snapshotBefore.alive && Number.isInteger(snapshotBefore.tabId);
 
       if (typeof reuseOrCreateTab === 'function') {
         if (logMessage) {
-          await addLog(logMessage, options.logLevel || 'info');
+          await addLog(logMessage, logLevel);
+        }
+
+        if (hasReusableTab) {
+          await addLog(`步骤 ${step}：已定位现有 Yahoo 收件箱标签页 tabId=${snapshotBefore.tabId}，将强制切回标准收件箱并刷新。`, 'info');
+        } else {
+          await addLog(`步骤 ${step}：检测到 Yahoo 收件箱标签页不存在或已失效（source=${normalizedMail.source || 'yahoo-mail'}，tabId=${snapshotBefore.tabId ?? 'null'}），正在重建标准收件箱标签页。`, 'warn');
         }
 
         await reuseOrCreateTab(normalizedMail.source, targetUrl, {
@@ -524,6 +585,7 @@
           injectSource: normalizedMail.injectSource,
           reloadIfSameUrl: true,
         });
+        await assertYahooMailTabAvailable(step, normalizedMail, hasReusableTab ? '收件箱刷新后' : '收件箱标签页重建后');
         if (waitMs > 0) {
           await sleepWithStop(waitMs);
         }
@@ -533,16 +595,15 @@
         return true;
       }
 
-      const mailTabId = typeof getTabId === 'function'
-        ? await getTabId(normalizedMail.source).catch(() => null)
+      const mailTabId = snapshotBefore.alive && Number.isInteger(snapshotBefore.tabId)
+        ? snapshotBefore.tabId
         : null;
       if (!Number.isInteger(mailTabId) || !chrome?.tabs?.update) {
-        await addLog(`步骤 ${step}：当前缺少 reuseOrCreateTab，且无法定位 Yahoo 标签页执行兜底导航；将继续使用当前邮箱页检查顶部邮件。`, 'warn');
-        return false;
+        throw new Error(`步骤 ${step}：当前既没有 reuseOrCreateTab 可用于重建 Yahoo 收件箱，也没有可用的 Yahoo 标签页可供兜底导航。请停止当前流程后重试。`);
       }
 
       if (logMessage) {
-        await addLog(`${logMessage}（当前使用 chrome.tabs.update 强制切到标准收件箱）`, options.logLevel || 'info');
+        await addLog(`${logMessage}（当前使用 chrome.tabs.update 强制切到标准收件箱）`, logLevel);
       }
       await chrome.tabs.update(mailTabId, { url: targetUrl, active: true }).catch(() => {});
       if (waitMs > 0) {
@@ -558,7 +619,7 @@
       mail = withResolvedMailProvider(mail, state);
       const stateKey = getVerificationCodeStateKey(step);
       const rejectedCodes = new Set();
-      if (state[stateKey]) {
+      if (state[stateKey] && pollOverrides?.seedRejectedCodesFromState !== false) {
         rejectedCodes.add(state[stateKey]);
       }
       for (const code of (pollOverrides.excludeCodes || [])) {
@@ -593,7 +654,10 @@
         throwIfStopped();
         resendCycle += 1;
         await addLog(`步骤 ${step}：Yahoo 第 ${resendCycle} 轮开始：先在认证页重新获取${getVerificationCodeLabel(step)}验证码，再跳转收件箱检查顶部邮件。当前总刷新=${totalPageRefreshes}/${maxPageRefreshes}`, 'warn');
-        lastResendAt = await requestVerificationCodeResend(step, pollOverrides);
+        lastResendAt = await requestVerificationCodeResend(step, {
+          ...pollOverrides,
+          allowMissingSignupTab: true,
+        });
         await addLog(`步骤 ${step}：认证页重新获取${getVerificationCodeLabel(step)}验证码已完成 requestedAt=${lastResendAt}`, 'warn');
 
         await ensureYahooInboxBeforePolling(step, mail, {
@@ -646,13 +710,13 @@
                 },
               },
               {
-                timeoutMs: Math.min(timedPoll.timeoutMs, 30000),
+                timeoutMs: timedPoll.timeoutMs,
                 maxRecoveryAttempts: 2,
-                responseTimeoutMs: Math.min(timedPoll.responseTimeoutMs, 30000),
+                responseTimeoutMs: timedPoll.responseTimeoutMs,
               }
             );
           } catch (err) {
-            if (await reopenYahooMailTabIfNeeded(mail, err)) {
+            if (await reopenYahooMailTabIfNeeded(step, mail, err)) {
               await addLog(`步骤 ${step}：Yahoo 当前不在收件箱页，已强制切回标准收件箱，准备重新检查顶部邮件。`, 'warn');
               await sleepWithStop(2500);
               continue;
@@ -662,7 +726,7 @@
 
           if (result && result.error) {
             const resultError = new Error(result.error);
-            if (await reopenYahooMailTabIfNeeded(mail, resultError)) {
+            if (await reopenYahooMailTabIfNeeded(step, mail, resultError)) {
               await addLog(`步骤 ${step}：Yahoo 顶部检查返回“需重开收件箱”，已强制切回标准收件箱，准备重新检查顶部邮件。`, 'warn');
               await sleepWithStop(2500);
               continue;
@@ -832,7 +896,7 @@
               }
               throw err;
             }
-            if (await reopenYahooMailTabIfNeeded(mail, err)) {
+            if (await reopenYahooMailTabIfNeeded(step, mail, err)) {
               lastError = err;
               await addLog(`步骤 ${step}：Yahoo 标签页已按要求重开，继续轮询验证码。`, 'warn');
               continue;
@@ -898,7 +962,10 @@
       }
 
       if (mail.provider === 'yahoo') {
-        await addLog(`步骤 ${step}：本次将走 Yahoo 专用前台刷新取码逻辑：先重发，再跳转收件箱，只检查顶部邮件，前台每 5 秒刷新一次，3 次未命中就回认证页重新获取验证码，总刷新上限 60 次。`, 'warn');
+        const refreshesBeforeResend = Math.max(1, Number(pollOverrides.refreshesBeforeResend) || 5);
+        const refreshIntervalSeconds = Math.max(1, Math.round((Number(pollOverrides.intervalMs) || 5000) / 1000));
+        const maxRefreshAttempts = Math.max(1, Number(pollOverrides.maxAttempts) || 60);
+        await addLog(`步骤 ${step}：本次将走 Yahoo 专用前台刷新取码逻辑：先重发，再跳转收件箱，只检查顶部邮件，前台每 ${refreshIntervalSeconds} 秒刷新一次，连续 ${refreshesBeforeResend} 次未命中就回认证页重新获取验证码，总刷新上限 ${maxRefreshAttempts} 次。`, 'warn');
         return pollYahooVerificationCodeWithForegroundRefresh(step, state, mail, pollOverrides);
       }
 
@@ -994,7 +1061,7 @@
             }
             throw err;
           }
-          if (await reopenYahooMailTabIfNeeded(mail, err)) {
+          if (await reopenYahooMailTabIfNeeded(step, mail, err)) {
             lastError = err;
             await addLog(`步骤 ${step}：Yahoo 标签页已按要求重开，继续当前轮验证码轮询。`, 'warn');
             continue;
@@ -1239,6 +1306,7 @@
             resendIntervalMs,
             lastResendAt,
             onResendRequestedAt: updateFilterAfterTimestampForVerificationStep,
+            seedRejectedCodesFromState: !Boolean(mail?.provider === 'yahoo'),
           };
           if (Number(options.intervalMs) > 0) {
             pollOptions.intervalMs = Number(options.intervalMs);

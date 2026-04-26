@@ -55,7 +55,7 @@ function loadYahooMailHelpers() {
     'chrome', 'console', 'location', 'document', 'window', 'history', 'URL',
     'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'SVGElement',
     'MouseEvent', 'InputEvent', 'getComputedStyle',
-    `${source}; return { normalizeYahooFingerprintText, buildYahooTopMessageFingerprint, evaluateYahooTopMessageFreshness, extractVerificationCode };`
+    `${source}; return { normalizeYahooFingerprintText, buildYahooTopMessageFingerprint, evaluateYahooTopMessageFreshness, extractVerificationCode, getRowText };`
   )(
     fakeChrome,
     { log: () => {} },
@@ -97,6 +97,18 @@ test('yahoo mail content keeps inbox refresh pinned to the all inbox path instea
 test('yahoo mail content treats /n/inbox/all with any query as yahoo inbox page', () => {
   assert.match(source, /const isAllInboxPath = \^\\\/n\\\/inbox\\\/all\\\/?\$\/i\.test\(parsed\.pathname \|\| ''\);/);
   assert.doesNotMatch(source, /parsed\.searchParams\.get\('listFilter'\)/);
+});
+
+test('yahoo mail content waits on the standard inbox url before requiring reopen', () => {
+  assert.match(source, /if \(isYahooInboxPage\(currentUrl\)\) \{/);
+  assert.match(source, /waitForYahooInboxReady\(12000\)/);
+  assert.match(source, /收件箱列表在延长等待后已可读取/);
+});
+
+test('yahoo top-message checks use a shorter ready-selector timeout than full polling', () => {
+  assert.match(source, /const topMessageCheckMode = Boolean\(payload\?\.yahooTopRowOnly\);/);
+  assert.match(source, /const readySelectorTimeout = topMessageCheckMode \? 6000 : 15000;/);
+  assert.match(source, /\], readySelectorTimeout\);/);
 });
 
 test('yahoo mail content adds explicit top-message freshness evaluation', () => {
@@ -193,6 +205,30 @@ test('yahoo mail content can use top-row code as a fallback candidate when filte
   assert.match(source, /const topRowCodeFallbackMatched = Boolean\(payload\.yahooTopRowOnly && rowCode\?\.code\);/);
   assert.match(source, /if \(!filterMatched && !topRowCodeFallbackMatched\)/);
   assert.match(source, /顶部邮件未命中过滤条件，但已在顶部行直接提取到验证码/);
+});
+
+test('yahoo mail content tolerates row text read failures from virtualized nodes', () => {
+  const { FakeHTMLElement, getRowText } = loadYahooMailHelpers();
+  const row = new FakeHTMLElement({}, { textContent: 'fallback 123456' });
+
+  Object.defineProperty(row, 'innerText', {
+    get() {
+      throw new Error('No lowest priority node found');
+    },
+  });
+
+  assert.equal(getRowText(row), 'fallback 123456');
+});
+
+test('yahoo mail content adds staged top-message diagnostics', () => {
+  assert.match(source, /function logYahooTopMessageStage\(step, stage, details = \{\}, level = 'info'\)/);
+  assert.match(source, /stage=check-top-message-received/);
+  assert.match(source, /stage=before-ensure-inbox/);
+  assert.match(source, /stage=after-ensure-inbox/);
+  assert.match(source, /stage=rows-collected/);
+  assert.match(source, /stage=top-row-analysis/);
+  assert.match(source, /stage=freshness-evaluation/);
+  assert.match(source, /stage=success/);
 });
 
 test('yahoo content script contains delete-old-alias flow before create', () => {
