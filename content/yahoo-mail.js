@@ -684,12 +684,11 @@ function evaluateYahooTopMessageFreshness(row, rowText, rowCode, rowTimestamp, p
   const freshnessSkewMs = Math.max(60000, Number(payload.yahooFreshnessSkewMs || 180000) || 180000);
   const topRowCodeFallbackMatched = Boolean(payload.yahooTopRowOnly && rowCode?.code);
 
-  const fingerprintChanged = Boolean(previousTopMessageFingerprint)
-    && Boolean(topMessageFingerprint)
+  const fingerprintChanged = Boolean(topMessageFingerprint)
     && topMessageFingerprint !== previousTopMessageFingerprint;
   const timestampNotOlderThanRequest = requestedAt > 0
     && rowTimestamp > 0
-    && rowTimestamp + freshnessSkewMs >= requestedAt;
+    && rowTimestamp >= requestedAt - freshnessSkewMs;
   const timestampAdvancedBeyondPreviousSuccess = previousAcceptedEmailTimestamp > 0
     && rowTimestamp > 0
     && rowTimestamp > previousAcceptedEmailTimestamp;
@@ -705,7 +704,7 @@ function evaluateYahooTopMessageFreshness(row, rowText, rowCode, rowTimestamp, p
 
   if (timestampNotOlderThanRequest) {
     freshnessMatched = true;
-    freshnessReason = `邮件时间接近本轮重发时间 (${rowTimestamp} + ${freshnessSkewMs} >= ${requestedAt})`;
+    freshnessReason = `邮件时间接近本轮重发时间 (${rowTimestamp} >= ${requestedAt} - ${freshnessSkewMs})`;
   } else if (timestampAdvancedBeyondPreviousSuccess) {
     freshnessMatched = true;
     freshnessReason = `邮件时间晚于上次已接受邮件 (${rowTimestamp} > ${previousAcceptedEmailTimestamp})`;
@@ -993,6 +992,7 @@ async function handlePollEmail(step, payload) {
     emailTimestamp,
     preview: (rowCode.text || rowText).slice(0, 200),
     topMessageFingerprint: freshness.topMessageFingerprint,
+    freshnessMatched: freshness.freshnessMatched,
     freshnessReason: freshness.freshnessReason,
   };
 }

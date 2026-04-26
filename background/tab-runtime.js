@@ -573,7 +573,7 @@
 
     async function createNewTabForSource(source, url, options = {}) {
       await closeConflictingTabsForSource(source, url);
-      const tab = await chrome.tabs.create({ url, active: true });
+      const tab = await chrome.tabs.create({ url, active: false });
 
       if (options.inject) {
         await waitForTabUpdateComplete(tab.id);

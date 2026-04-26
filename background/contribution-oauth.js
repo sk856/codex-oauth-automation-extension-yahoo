@@ -393,12 +393,12 @@
       if (preferredTabId) {
         tab = await chrome.tabs.update(preferredTabId, {
           url: normalizedUrl,
-          active: true,
+          active: false,
         }).catch(() => null);
       }
 
       if (!tab) {
-        tab = await chrome.tabs.create({ url: normalizedUrl, active: true });
+        tab = await chrome.tabs.create({ url: normalizedUrl, active: false });
       }
 
       await applyRuntimeUpdates({

@@ -113,11 +113,20 @@ const RESEND_VERIFICATION_CODE_PATTERN = /重新发送(?:验证码)?|再次发�
 function isVisibleElement(el) {
   if (!el) return false;
   const style = window.getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden') {
+    return false;
+  }
+
   const rect = el.getBoundingClientRect();
-  return style.display !== 'none'
-    && style.visibility !== 'hidden'
-    && rect.width > 0
-    && rect.height > 0;
+  const hasSize = rect.width > 0 && rect.height > 0;
+
+  // 如果标签页在后台（viewport为0），只检查CSS属性，不检查rect大小
+  const isBackgroundTab = window.innerWidth === 0 && window.innerHeight === 0;
+  if (isBackgroundTab) {
+    return style.display !== 'none' && style.visibility !== 'hidden';
+  }
+
+  return hasSize;
 }
 
 function getVisibleSplitVerificationInputs() {
@@ -749,6 +758,15 @@ async function fillSignupEmailAndContinue(email, step) {
   }
 
   if (snapshot.state !== 'email_entry' || !snapshot.emailInput) {
+    const retryState = getSignupPasswordTimeoutErrorPageState();
+    if (retryState && retryState.retryButton && retryState.retryEnabled) {
+      log(`步骤 ${step}：检测到 OpenAI timeout 重试页面，正在点击"重试"按钮...`, 'warn');
+      await humanPause(500, 1000);
+      simulateClick(retryState.retryButton);
+      await sleep(3000);
+      return await fillSignupEmailAndContinue(email, step);
+    }
+
     if (step === 2) {
       log(`步骤 ${step}：未进入邮箱输入页，最终页面诊断快照：${JSON.stringify(getSignupEntryDiagnostics())}`, 'warn');
     }

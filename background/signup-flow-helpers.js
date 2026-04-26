@@ -178,8 +178,9 @@
             prepareLogLabel: '步骤 3 收尾',
           },
         }, {
-          timeoutMs: 30000,
-          retryDelayMs: 700,
+          timeoutMs: 45000,
+          retryDelayMs: 1000,
+          maxRecoveryAttempts: 3,
           logMessage: `步骤 ${step}：密码已提交，正在确认是否进入下一页面，必要时自动恢复重试页...`,
         });
       } catch (error) {

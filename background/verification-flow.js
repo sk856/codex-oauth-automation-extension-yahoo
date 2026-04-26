@@ -812,18 +812,22 @@
             throw resultError;
           }
 
-          if (result?.topMessageFingerprint) {
-            lastObservedTopMessageFingerprint = String(result.topMessageFingerprint || '').trim() || lastObservedTopMessageFingerprint;
+          if (result?.topMessageFingerprint !== undefined) {
+            lastObservedTopMessageFingerprint = String(result.topMessageFingerprint || '').trim();
           }
 
           if (result?.code && !rejectedCodes.has(result.code)) {
-            await addLog(`步骤 ${step}：Yahoo 顶部邮件命中${getVerificationCodeLabel(step)}验证码 ${result.code} emailTimestamp=${result.emailTimestamp || 0}`, 'warn');
-            return {
-              ...result,
-              lastResendAt,
-              remainingResendRequests: 0,
-              totalPageRefreshes,
-            };
+            if (result.freshnessMatched) {
+              await addLog(`步骤 ${step}：Yahoo 顶部邮件命中${getVerificationCodeLabel(step)}验证码 ${result.code} emailTimestamp=${result.emailTimestamp || 0}`, 'warn');
+              return {
+                ...result,
+                lastResendAt,
+                remainingResendRequests: 0,
+                totalPageRefreshes,
+              };
+            } else {
+              await addLog(`步骤 ${step}：Yahoo 顶部邮件发现验证码 ${result.code}，但新鲜度不匹配（${result.freshnessReason || 'unknown'}），继续等待新邮件。`, 'warn');
+            }
           }
 
           await addLog(`步骤 ${step}：Yahoo 顶部邮件本次未命中，原因：${result?.reason || 'unknown'}`, 'warn');
