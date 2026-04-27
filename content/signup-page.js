@@ -907,6 +907,7 @@ const STEP5_SUBMIT_ERROR_PATTERN = /无法根据该信息创建帐户|请重试|
 const AUTH_TIMEOUT_ERROR_TITLE_PATTERN = /糟糕，出错了|something\s+went\s+wrong|oops/i;
 const AUTH_TIMEOUT_ERROR_DETAIL_PATTERN = /operation\s+timed\s+out|timed\s+out|请求超时|操作超时/i;
 const AUTH_ROUTE_ERROR_PATTERN = /405\s+method\s+not\s+allowed|route\s+error.*405|email[-_\s]*verification.*(?:action|route).*missing/i;
+const AUTH_LOGIN_PROBLEM_PATTERN = /登录时出现问题|problem\s+(?:with\s+)?(?:logging\s+in|signing\s+in)|login\s+(?:error|problem)|sign[\s-]?in\s+(?:error|problem)/i;
 const SIGNUP_USER_ALREADY_EXISTS_ERROR_PREFIX = 'SIGNUP_USER_ALREADY_EXISTS::';
 const SIGNUP_EMAIL_EXISTS_PATTERN = /与此电子邮件地址相关联的帐户已存在|account\s+associated\s+with\s+this\s+email\s+address\s+already\s+exists|email\s+address.*already\s+exists/i;
 
@@ -1282,10 +1283,11 @@ function getAuthTimeoutErrorPageState(options = {}) {
     || AUTH_TIMEOUT_ERROR_TITLE_PATTERN.test(document.title || '');
   const detailMatched = AUTH_TIMEOUT_ERROR_DETAIL_PATTERN.test(text);
   const routeErrorMatched = AUTH_ROUTE_ERROR_PATTERN.test(text);
+  const loginProblemMatched = AUTH_LOGIN_PROBLEM_PATTERN.test(text);
   const maxCheckAttemptsBlocked = /max_check_attempts/i.test(text);
   const userAlreadyExistsBlocked = /user_already_exists/i.test(text);
 
-  if (!titleMatched && !detailMatched && !routeErrorMatched && !maxCheckAttemptsBlocked && !userAlreadyExistsBlocked) {
+  if (!titleMatched && !detailMatched && !routeErrorMatched && !loginProblemMatched && !maxCheckAttemptsBlocked && !userAlreadyExistsBlocked) {
     return null;
   }
 
@@ -1297,6 +1299,7 @@ function getAuthTimeoutErrorPageState(options = {}) {
     titleMatched,
     detailMatched,
     routeErrorMatched,
+    loginProblemMatched,
     maxCheckAttemptsBlocked,
     userAlreadyExistsBlocked,
   };
@@ -2276,8 +2279,19 @@ async function fillVerificationCode(step, payload) {
   fillInput(codeInput, code);
   log(`步骤 ${step}：验证码已填写`);
 
+  // 等待页面识别输入值
+  await sleep(1500);
+
+  // 验证输入框的值是否正确填写
+  const currentValue = codeInput.value || '';
+  if (currentValue !== code) {
+    log(`步骤 ${step}：验证码输入框值不匹配，期望 ${code}，实际 ${currentValue}，尝试重新填写...`, 'warn');
+    fillInput(codeInput, code);
+    await sleep(800);
+  }
+
   // Submit
-  await sleep(800);
+  await sleep(500);
   const submitBtn = await waitForVerificationSubmitButton(codeInput, 5000).catch(() => null);
 
   if (submitBtn) {

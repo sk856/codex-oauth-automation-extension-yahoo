@@ -6325,6 +6325,22 @@ async function runAutoSequenceFromStep(startStep, context = {}) {
         throw err;
       }
 
+      if (step === 2) {
+        const errorMessage = getErrorMessage(err);
+        if (/超时|timeout|timed\s+out/i.test(errorMessage)) {
+          await addLog(`步骤 2：检测到超时错误，将重试步骤 2。原因：${errorMessage}`, 'warn');
+          continue;
+        }
+      }
+
+      if (step === 3) {
+        const errorMessage = getErrorMessage(err);
+        if (/超时|timeout|timed\s+out|页面通信超时|认证页在提交后切换过程中页面通信超时/i.test(errorMessage)) {
+          await addLog(`步骤 3：检测到超时错误，将重试步骤 3。原因：${errorMessage}`, 'warn');
+          continue;
+        }
+      }
+
       if (step === 4) {
         if (isSignupUserAlreadyExistsFailure(err)) {
           throw err;
