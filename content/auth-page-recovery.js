@@ -122,12 +122,12 @@
     async function recoverAuthRetryPage(options = {}) {
       const {
         logLabel = '',
-        maxClickAttempts = 5,
+        maxClickAttempts = 12,
         pathPatterns = [],
         pollIntervalMs = 250,
         step = null,
         timeoutMs = 12000,
-        waitAfterClickMs = 3000,
+        waitAfterClickMs = 5000,
       } = options;
       const maxIdlePolls = timeoutMs > 0
         ? Math.max(1, Math.ceil(timeoutMs / Math.max(1, pollIntervalMs)))
@@ -165,17 +165,20 @@
           idlePollCount = 0;
           clickCount += 1;
           if (typeof log === 'function') {
-            const prefix = logLabel || `步骤 ${step || '?'}：检测到重试页，正在点击“重试”恢复`;
+            const prefix = logLabel || `步骤 ${step || '?'}：检测到重试页，正在点击”重试”恢复`;
             log(`${prefix}（第 ${clickCount} 次）...`, 'warn');
           }
           if (typeof humanPause === 'function') {
             await humanPause(300, 800);
           }
           simulateClick(retryState.retryButton);
+
+          // 使用指数退避：第1次等5秒，第2次等7秒，第3次等9秒，以此类推
+          const backoffWaitMs = waitAfterClickMs + (clickCount - 1) * 2000;
           const recoveryResult = await waitForRetryPageRecoveryAfterClick({
             pathPatterns,
             pollIntervalMs,
-            settleAfterClickMs: waitAfterClickMs,
+            settleAfterClickMs: backoffWaitMs,
           });
           if (recoveryResult.recovered) {
             return {
