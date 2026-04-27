@@ -4182,9 +4182,15 @@ async function handleCloudflareSecurityBlocked(error) {
   const title = getTerminalSecurityBlockedTitle(error);
   const message = getTerminalSecurityBlockedMessage(error);
   const alertText = getTerminalSecurityBlockedAlertText(error);
-  await requestStop({ logMessage: message });
-  broadcastSecurityBlockedAlert(title, message, alertText);
-  return message;
+
+  const waitMessage = `${message}，将等待 30 分钟后自动继续...`;
+  await addLog(waitMessage, 'warn');
+  broadcastSecurityBlockedAlert(title, waitMessage, alertText);
+
+  await new Promise(resolve => setTimeout(resolve, 1800000)); // 等待 30 分钟
+  await addLog('30 分钟等待结束，继续执行流程...', 'info');
+
+  return waitMessage;
 }
 
 async function handleBrowserSwitchRequired(error) {

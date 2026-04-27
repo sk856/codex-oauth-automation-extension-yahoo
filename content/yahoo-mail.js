@@ -1971,16 +1971,37 @@ async function handleCreateYahooTempAlias(payload) {
   }
 
   simulateClick(saveButton);
-  log('Yahoo：已点击“节省/保存”按钮', 'info');
-  await sleep(2500);
+  log('Yahoo：已点击”节省/保存”按钮', 'info');
+  await sleep(1500);
+
+  // 等待创建面板消失
+  for (let i = 0; i < 20; i += 1) {
+    const panel = findYahooCreatePanel();
+    if (!panel) {
+      log('Yahoo：创建面板已关闭', 'info');
+      break;
+    }
+    await sleep(300);
+  }
+
+  await sleep(1000);
   await closeLimitDialogIfPresent();
 
-  const aliases = collectAliasItems();
-  const createdAlias = aliases.map(extractAliasEmailFromItem).find((email) => email.includes(prefix));
+  let createdAlias = null;
+  for (let attempt = 0; attempt < 15 && !createdAlias; attempt += 1) {
+    if (attempt > 0) {
+      log(`Yahoo：等待新别名出现在页面中（${attempt}/15）...`, 'info');
+      await sleep(1200);
+    }
+    const aliases = collectAliasItems();
+    createdAlias = aliases.map(extractAliasEmailFromItem).find((email) => email.includes(prefix));
+  }
+
   if (!createdAlias) {
     throw new Error('创建 Yahoo 临时邮箱失败：创建后未在页面中读取到新别名，请确认当前账号已开启 Disposable Address 功能。');
   }
 
+  log(`Yahoo：成功创建新别名 ${createdAlias}`, 'info');
   return {
     ok: true,
     email: createdAlias,
