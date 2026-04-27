@@ -707,7 +707,7 @@
 
       const refreshIntervalMs = Math.max(1000, Number(pollOverrides.intervalMs) || 5000);
       const maxPageRefreshes = Math.max(1, Math.floor(Number(pollOverrides.maxAttempts) || 60));
-      const refreshesBeforeResend = Math.max(1, Math.floor(Number(pollOverrides.refreshesBeforeResend) || 3));
+      const refreshesBeforeResend = Math.max(1, Math.floor(Number(pollOverrides.refreshesBeforeResend) || 12));
       const payloadOverrides = { ...pollOverrides };
       delete payloadOverrides.excludeCodes;
       delete payloadOverrides.intervalMs;
