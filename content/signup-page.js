@@ -908,7 +908,10 @@ const AUTH_TIMEOUT_ERROR_TITLE_PATTERN = /糟糕，出错了|something\s+went\s+
 const AUTH_TIMEOUT_ERROR_DETAIL_PATTERN = /operation\s+timed\s+out|timed\s+out|请求超时|操作超时/i;
 const AUTH_ROUTE_ERROR_PATTERN = /405\s+method\s+not\s+allowed|route\s+error.*405|email[-_\s]*verification.*(?:action|route).*missing/i;
 const AUTH_LOGIN_PROBLEM_PATTERN = /登录时出现问题|problem\s+(?:with\s+)?(?:logging\s+in|signing\s+in)|login\s+(?:error|problem)|sign[\s-]?in\s+(?:error|problem)/i;
+<<<<<<< HEAD
 const STEP3_RESTART_STEP2_ERROR = 'STEP3_RESTART_STEP2::登录时出现问题，请稍后重试。';
+=======
+>>>>>>> dc6eab05d8b659d7fa5e904067086d38265c08e6
 const SIGNUP_USER_ALREADY_EXISTS_ERROR_PREFIX = 'SIGNUP_USER_ALREADY_EXISTS::';
 const SIGNUP_EMAIL_EXISTS_PATTERN = /与此电子邮件地址相关联的帐户已存在|account\s+associated\s+with\s+this\s+email\s+address\s+already\s+exists|email\s+address.*already\s+exists/i;
 
