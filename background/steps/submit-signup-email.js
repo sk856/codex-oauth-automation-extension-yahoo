@@ -1,6 +1,9 @@
 (function attachBackgroundStep2(root, factory) {
   root.MultiPageBackgroundStep2 = factory();
 })(typeof self !== 'undefined' ? self : globalThis, function createBackgroundStep2Module() {
+  const STEP2_FORCE_REOPEN_LOG = '步骤 2：正在重新打开 ChatGPT 官网，并从注册入口重新开始当前轮流程...';
+  const STEP2_REOPEN_MISSING_TAB_LOG = '步骤 2：未发现可用的注册页标签，正在重新打开 ChatGPT 官网...';
+
   function createStep2Executor(deps = {}) {
     const {
       addLog,
@@ -16,12 +19,16 @@
       SIGNUP_PAGE_INJECT_FILES,
     } = deps;
 
-    async function executeStep2(state) {
+    async function executeStep2(state, options = {}) {
       const resolvedEmail = await resolveSignupEmailForFlow(state);
+      const forceReopenEntry = Boolean(options.forceReopenEntry);
 
       let signupTabId = await getTabId('signup-page');
-      if (!signupTabId || !(await isTabAlive('signup-page'))) {
-        await addLog('步骤 2：未发现可用的注册页标签，正在重新打开 ChatGPT 官网...', 'warn');
+      if (forceReopenEntry || !signupTabId || !(await isTabAlive('signup-page'))) {
+        await addLog(
+          forceReopenEntry ? STEP2_FORCE_REOPEN_LOG : STEP2_REOPEN_MISSING_TAB_LOG,
+          'warn'
+        );
         signupTabId = (await ensureSignupEntryPageReady(2)).tabId;
       } else {
         await chrome.tabs.update(signupTabId, { active: true });

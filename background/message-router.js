@@ -32,6 +32,7 @@
       exportSettingsBundle,
       fetchGeneratedEmail,
       finalizeStep3Completion,
+      rerunStep2FromSignupRecovery,
       finalizeIcloudAliasAfterSuccessfulFlow,
       findHotmailAccount,
       flushCommand,
@@ -97,6 +98,8 @@
       verifyHotmailAccount,
     } = deps;
 
+    const STEP3_RESTART_STEP2_PREFIX = 'STEP3_RESTART_STEP2::';
+
     async function appendManualAccountRunRecordIfNeeded(status, stateOverride = null, reason = '') {
       if (typeof appendAccountRunRecord !== 'function') {
         return null;
@@ -108,6 +111,31 @@
       }
 
       return appendAccountRunRecord(status, state, reason);
+    }
+
+    function isStep3RestartStep2Error(error) {
+      const message = String(error?.message || error || '');
+      return message.startsWith(STEP3_RESTART_STEP2_PREFIX);
+    }
+
+    async function handleStep3RestartToStep2(payload) {
+      await setStepStatus(3, 'skipped');
+      await addLog('步骤 3：提交密码后遇到“登录时出现问题，请稍后重试”页面，正在重新打开 ChatGPT 官网并回到步骤 2。', 'warn');
+
+      if (payload?.email) {
+        await setEmailState(payload.email);
+      }
+
+      if (typeof rerunStep2FromSignupRecovery === 'function') {
+        await rerunStep2FromSignupRecovery(payload || {});
+      }
+
+      notifyStepComplete(3, {
+        ...(payload || {}),
+        recoveredByStep2Restart: true,
+      });
+
+      return { ok: true, recoveredByStep2Restart: true };
     }
 
     async function ensureManualStepPrerequisites(step) {
@@ -268,6 +296,9 @@
               await finalizeStep3Completion(message.payload || {});
             }
           } catch (error) {
+            if (message.step === 3 && isStep3RestartStep2Error(error)) {
+              return handleStep3RestartToStep2(message.payload || {});
+            }
             if (typeof isCloudflareSecurityBlockedError === 'function' && isCloudflareSecurityBlockedError(error)) {
               const userMessage = typeof handleCloudflareSecurityBlocked === 'function'
                 ? await handleCloudflareSecurityBlocked(error)

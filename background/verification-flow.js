@@ -40,6 +40,19 @@
       return step === 4 ? '注册' : '登录';
     }
 
+    function getYahooRejectedCodesFromState(step, state = {}) {
+      const rejectedCodes = [];
+
+      if (step === 8) {
+        const lastSignupCode = String(state?.lastSignupCode || '').trim();
+        if (lastSignupCode) {
+          rejectedCodes.push(lastSignupCode);
+        }
+      }
+
+      return rejectedCodes;
+    }
+
     function getVerificationResendStateKey() {
       return 'verificationResendCount';
     }
@@ -701,6 +714,9 @@
       if (state[stateKey] && pollOverrides?.seedRejectedCodesFromState !== false) {
         rejectedCodes.add(state[stateKey]);
       }
+      for (const code of getYahooRejectedCodesFromState(step, state)) {
+        if (code) rejectedCodes.add(code);
+      }
       for (const code of (pollOverrides.excludeCodes || [])) {
         if (code) rejectedCodes.add(code);
       }
@@ -1323,6 +1339,11 @@
       if (state[stateKey] && !ignorePersistedLastCode && mail?.provider !== 'yahoo') {
         rejectedCodes.add(state[stateKey]);
       }
+      if (mail?.provider === 'yahoo') {
+        for (const code of getYahooRejectedCodesFromState(step, state)) {
+          if (code) rejectedCodes.add(code);
+        }
+      }
 
       let nextFilterAfterTimestamp = options.filterAfterTimestamp ?? null;
       const requestFreshCodeFirst = options.requestFreshCodeFirst !== undefined
@@ -1440,15 +1461,21 @@
               throw new Error(`步骤 ${step}：验证码连续失败，已达到 ${maxSubmitAttempts} 次重试上限。`);
             }
 
-            if (mail?.provider === 'yahoo') {
-              await addLog(`步骤 ${step}：Yahoo 验证码被页面拒绝：${submitResult.errorText || result.code}，将重新回到收件箱刷新并重新获取验证码。`, 'warn');
-              continue;
+            // 计算距离上次重发的时间
+            const timeSinceLastResend = Date.now() - lastResendAt;
+            const resendInterval = Number(pollOptions.resendIntervalMs) || 60000;
+            const waitTime = Math.max(0, resendInterval - timeSinceLastResend);
+
+            if (waitTime > 0) {
+              await addLog(`步骤 ${step}：验证码错误，等待 ${Math.ceil(waitTime / 1000)} 秒后再重新获取验证码（避免频繁重发触发风控）...`, 'warn');
+              await sleepWithStop(waitTime);
             }
 
+            // 手动触发一次重发
             lastResendAt = await requestVerificationCodeResend(step, options);
             remainingAutomaticResendCount -= 1;
             await updateFilterAfterTimestampForVerificationStep(lastResendAt);
-            await addLog(`步骤 ${step}：提交失败后已请求新验证码（${attempt + 1}/${maxSubmitAttempts}）...`, 'warn');
+            await addLog(`步骤 ${step}：已重新发送验证码，继续轮询...`, 'warn');
             continue;
           }
 
