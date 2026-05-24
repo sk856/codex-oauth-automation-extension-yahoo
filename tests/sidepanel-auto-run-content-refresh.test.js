@@ -61,6 +61,7 @@ const inputAutoSkipFailuresThreadIntervalMinutes = { value: '5' };
 const inputAutoDelayEnabled = { checked: false };
 const inputAutoDelayMinutes = { value: '30' };
 const btnAutoRun = { disabled: false, innerHTML: '' };
+const btnAutoRun15 = { disabled: false };
 const inputRunCount = { disabled: false };
 const chrome = {
   runtime: {
@@ -154,4 +155,15 @@ test('startAutoRunFromCurrentSettings aborts when contribution update confirmati
     api.getEvents().map((entry) => entry.type),
     ['refresh', 'confirm-check']
   );
+});
+
+test('startAutoRunFromCurrentSettings sends endStep for 1-5 auto run', async () => {
+  const api = createApi();
+
+  const result = await api.startAutoRunFromCurrentSettings({ endStep: 5 });
+
+  assert.equal(result, true);
+  const sendEvent = api.getEvents().find((entry) => entry.type === 'send');
+  assert.equal(sendEvent.message.type, 'AUTO_RUN');
+  assert.equal(sendEvent.message.payload.endStep, 5);
 });

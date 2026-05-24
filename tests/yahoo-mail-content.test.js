@@ -207,6 +207,28 @@ test('yahoo freshness allows first top-row code candidate without filter match w
   assert.equal(freshness.freshnessMatched, true);
 });
 
+test('yahoo freshness does not treat missing previous fingerprint as a fingerprint change', () => {
+  const { FakeHTMLElement, evaluateYahooTopMessageFreshness } = loadYahooMailHelpers();
+  const row = new FakeHTMLElement({ 'data-id': 'msg-3', 'data-test-id': 'row-3' });
+
+  const freshness = evaluateYahooTopMessageFreshness(
+    row,
+    'OpenAI verification code 777888',
+    { code: '777888' },
+    0,
+    {
+      previousTopMessageFingerprint: '',
+      previousAcceptedEmailTimestamp: 0,
+      requestedAt: 0,
+      yahooTopRowOnly: true,
+    },
+    true
+  );
+
+  assert.equal(freshness.fingerprintChanged, false);
+  assert.equal(freshness.freshnessMatched, false);
+});
+
 test('yahoo mail content can use top-row code as a fallback candidate when filters miss', () => {
   assert.match(source, /const topRowCodeFallbackMatched = Boolean\(payload\.yahooTopRowOnly && rowCode\?\.code\);/);
   assert.match(source, /if \(!filterMatched && !topRowCodeFallbackMatched\)/);
@@ -240,10 +262,20 @@ test('yahoo top-message request avoids heavy staged diagnostics before inbox rea
   assert.match(source, /开始顶部邮件检查前置校验 readySelectorTimeout=/);
 });
 
-test('yahoo content script contains delete-old-alias flow before create', () => {
-  assert.match(source, /const deletedAliases = await deleteAllOldAliases\(\);/);
+test('yahoo content script keeps existing aliases when creating a new alias', () => {
+  assert.doesNotMatch(source, /const deletedAliases = await deleteAllOldAliases\(\);/);
   assert.match(source, /const remainingAliases = collectAliasItems\(\)/);
-  assert.match(source, /删除旧一次性邮箱完成/);
+  assert.doesNotMatch(source, /remainingAliases\.length >= 3/);
+  assert.doesNotMatch(source, /删除旧一次性邮箱完成/);
+  assert.match(source, /保留现有邮箱并继续直接创建新邮箱/);
+});
+
+test('yahoo alias creation verifies success by usage count instead of scanning for new alias text', () => {
+  assert.doesNotMatch(source, /等待新别名出现在页面中/);
+  assert.doesNotMatch(source, /attempt < 15 && !createdAlias/);
+  assert.match(source, /等待一次性邮箱数量增加/);
+  assert.match(source, /afterUsage\?\.used > beforeUsage\.used/);
+  assert.match(source, /inferYahooAliasFromExistingAliases\(prefix, remainingAliases\)/);
 });
 
 test('yahoo content script handles limit dialog close', () => {

@@ -279,6 +279,8 @@ const PERSISTED_SETTING_DEFAULTS = {
   emailGenerator: 'duck',
   customMailProviderPool: [],
   customEmailPool: [],
+  yahooMailEmail: '',
+  yahooMailPassword: '',
   autoDeleteUsedIcloudAlias: false,
   icloudHostPreference: 'auto',
   accountRunHistoryTextEnabled: false,
@@ -474,6 +476,18 @@ function normalizeRunCount(value) {
   return Math.max(1, Math.floor(numeric));
 }
 
+function normalizeAutoRunEndStep(value) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) {
+    return null;
+  }
+  const step = Math.floor(numeric);
+  if (step < 1 || step >= LAST_STEP_ID) {
+    return null;
+  }
+  return step;
+}
+
 function normalizeAutoRunTimerKind(value = '') {
   const normalized = String(value || '').trim().toLowerCase();
   if (normalized === AUTO_RUN_TIMER_KIND_SCHEDULED_START) {
@@ -548,6 +562,7 @@ function normalizeAutoRunTimerPlan(plan) {
   const totalRuns = normalizeRunCount(plan.totalRuns);
   const autoRunSkipFailures = Boolean(plan.autoRunSkipFailures);
   const mode = plan.mode === 'continue' ? 'continue' : 'restart';
+  const endStep = normalizeAutoRunEndStep(plan.endStep);
   const currentRun = Math.max(0, Math.min(totalRuns, Math.floor(Number(plan.currentRun) || 0)));
   const attemptRun = Math.max(
     0,
@@ -565,6 +580,7 @@ function normalizeAutoRunTimerPlan(plan) {
       totalRuns,
       autoRunSkipFailures,
       mode,
+      endStep,
       currentRun: 0,
       attemptRun: 0,
       autoRunSessionId,
@@ -583,6 +599,7 @@ function normalizeAutoRunTimerPlan(plan) {
       totalRuns,
       autoRunSkipFailures,
       mode: 'restart',
+      endStep,
       currentRun: normalizedCurrentRun,
       attemptRun: normalizedAttemptRun,
       autoRunSessionId,
@@ -600,6 +617,7 @@ function normalizeAutoRunTimerPlan(plan) {
     totalRuns,
     autoRunSkipFailures,
     mode: 'restart',
+    endStep,
     currentRun: normalizedCurrentRun,
     attemptRun: normalizedAttemptRun,
     autoRunSessionId,
@@ -985,6 +1003,10 @@ function normalizePersistentSettingValue(key, value) {
     case 'customMailProviderPool':
     case 'customEmailPool':
       return normalizeCustomEmailPool(value);
+    case 'yahooMailEmail':
+      return String(value || '').trim();
+    case 'yahooMailPassword':
+      return String(value || '');
     case 'autoDeleteUsedIcloudAlias':
     case 'accountRunHistoryTextEnabled':
     case 'cloudflareTempEmailUseRandomSubdomain':
@@ -4615,6 +4637,7 @@ function getAutoRunTimerResumeOptions(plan) {
         autoRunSessionId: normalizedPlan.autoRunSessionId,
         autoRunSkipFailures: normalizedPlan.autoRunSkipFailures,
         mode: normalizedPlan.mode,
+        endStep: normalizedPlan.endStep,
       },
       statusPayload: {
         currentRun: 0,
@@ -4632,6 +4655,7 @@ function getAutoRunTimerResumeOptions(plan) {
         autoRunSessionId: normalizedPlan.autoRunSessionId,
         autoRunSkipFailures: normalizedPlan.autoRunSkipFailures,
         mode: 'restart',
+        endStep: normalizedPlan.endStep,
         resumeCurrentRun: nextRun,
         resumeAttemptRun: 1,
         resumeRoundSummaries: normalizedPlan.roundSummaries,
@@ -4650,6 +4674,7 @@ function getAutoRunTimerResumeOptions(plan) {
       autoRunSessionId: normalizedPlan.autoRunSessionId,
       autoRunSkipFailures: normalizedPlan.autoRunSkipFailures,
       mode: 'restart',
+      endStep: normalizedPlan.endStep,
       resumeCurrentRun: normalizedPlan.currentRun,
       resumeAttemptRun: normalizedPlan.attemptRun,
       resumeRoundSummaries: normalizedPlan.roundSummaries,
@@ -4771,6 +4796,7 @@ async function scheduleAutoRun(totalRuns, options = {}) {
     autoRunSkipFailures: options.autoRunSkipFailures,
     autoRunSessionId: sessionId,
     mode: options.mode,
+    endStep: options.endStep,
   });
 
   autoRunCurrentRun = 0;
@@ -6268,6 +6294,9 @@ async function ensureAutoEmailReady(targetRun, totalRuns, attemptRuns) {
 
 async function runAutoSequenceFromStep(startStep, context = {}) {
   const { targetRun, totalRuns, attemptRuns, continued = false } = context;
+  const endStep = Number.isInteger(Number(context.endStep))
+    ? Math.max(1, Math.min(LAST_STEP_ID, Number(context.endStep)))
+    : LAST_STEP_ID;
   let postStep7RestartCount = 0;
   let step4RestartCount = 0;
   let currentStartStep = startStep;
@@ -6308,6 +6337,11 @@ async function runAutoSequenceFromStep(startStep, context = {}) {
     await addLog(`=== 目标 ${targetRun}/${totalRuns} 轮：继续执行剩余流程（第 ${attemptRuns} 次尝试）===`, 'info');
   }
 
+  if (endStep <= 3) {
+    await addLog(`=== 目标 ${targetRun}/${totalRuns} 轮：已按要求执行到步骤 ${endStep}，停止后续自动流程 ===`, 'ok');
+    return;
+  }
+
   const signupTabId = await getTabId('signup-page');
   if (signupTabId) {
     await chrome.tabs.update(signupTabId, { active: true });
@@ -6315,7 +6349,7 @@ async function runAutoSequenceFromStep(startStep, context = {}) {
 
   let restartFromStep1WithCurrentEmail = false;
   let step = Math.max(currentStartStep, 4);
-  while (step <= LAST_STEP_ID) {
+  while (step <= endStep) {
     try {
       await executeStepAndWait(step, AUTO_STEP_DELAYS[step]);
       const latestState = await getState();
@@ -6323,6 +6357,22 @@ async function runAutoSequenceFromStep(startStep, context = {}) {
     } catch (err) {
       if (isStopError(err)) {
         throw err;
+      }
+
+      if (step === 2) {
+        const errorMessage = getErrorMessage(err);
+        if (/超时|timeout|timed\s+out/i.test(errorMessage)) {
+          await addLog(`步骤 2：检测到超时错误，将重试步骤 2。原因：${errorMessage}`, 'warn');
+          continue;
+        }
+      }
+
+      if (step === 3) {
+        const errorMessage = getErrorMessage(err);
+        if (/超时|timeout|timed\s+out|页面通信超时|认证页在提交后切换过程中页面通信超时/i.test(errorMessage)) {
+          await addLog(`步骤 3：检测到超时错误，将重试步骤 3。原因：${errorMessage}`, 'warn');
+          continue;
+        }
       }
 
       if (step === 4) {
@@ -6388,6 +6438,10 @@ async function runAutoSequenceFromStep(startStep, context = {}) {
 
   if (restartFromStep1WithCurrentEmail) {
     continue;
+  }
+
+  if (endStep < LAST_STEP_ID) {
+    await addLog(`=== 目标 ${targetRun}/${totalRuns} 轮：已按要求执行到步骤 ${endStep}，停止后续自动流程 ===`, 'ok');
   }
 
   break;
@@ -6579,6 +6633,7 @@ const step1Executor = self.MultiPageBackgroundStep1?.createStep1Executor({
   cleanupStartupTabsBeforeFlowStart,
   completeStepFromBackground,
   openSignupEntryTab,
+  runPreStep1CookieCleanup,
 });
 const step2Executor = self.MultiPageBackgroundStep2?.createStep2Executor({
   addLog,
@@ -6739,6 +6794,7 @@ const messageRouter = self.MultiPageBackgroundMessageRouter?.createMessageRouter
   executeStepViaCompletionSignal,
   exportSettingsBundle,
   fetchGeneratedEmail,
+  openMailProviderLogin,
   finalizeStep3Completion: async () => {
     const currentState = await getState();
     const signupTabId = await getTabId('signup-page');
@@ -6747,6 +6803,10 @@ const messageRouter = self.MultiPageBackgroundMessageRouter?.createMessageRouter
       currentState.password || currentState.customPassword || '',
       3
     );
+  },
+  rerunStep2FromSignupRecovery: async () => {
+    const currentState = await getState();
+    await step2Executor.executeStep2(currentState, { forceReopenEntry: true });
   },
   finalizeIcloudAliasAfterSuccessfulFlow,
   findHotmailAccount,
@@ -6962,6 +7022,74 @@ function getMailConfig(state) {
   return { source: 'qq-mail', url: 'https://wx.mail.qq.com/', label: 'QQ 邮箱' };
 }
 
+async function openMailProviderLogin(payload = {}) {
+  const state = await getState();
+  const provider = String(payload.provider || state.mailProvider || '').trim() || state.mailProvider || 'qq';
+  const mail = getMailConfig({
+    ...state,
+    mailProvider: provider,
+  });
+
+  if (mail?.error) {
+    throw new Error(mail.error);
+  }
+
+  const requestedUrl = String(payload.url || '').trim();
+  const targetUrl = requestedUrl || String(mail?.url || '').trim();
+  if (!targetUrl) {
+    throw new Error(`${mail?.label || provider || '当前邮箱服务'}没有可跳转的登录页。`);
+  }
+
+  if (mail?.source) {
+    const tabId = await reuseOrCreateTab(mail.source, targetUrl, {
+      inject: mail.inject,
+      injectSource: mail.injectSource,
+      navigateOnReuse: mail.navigateOnReuse !== false,
+    });
+    if (payload.active !== false && Number.isInteger(tabId)) {
+      await chrome.tabs.update(tabId, { active: true }).catch(() => { });
+    }
+    const yahooMailEmail = String(payload.yahooMailEmail || state.yahooMailEmail || '').trim();
+    const yahooMailPassword = String(payload.yahooMailPassword || state.yahooMailPassword || '');
+    if (provider === YAHOO_PROVIDER && yahooMailEmail && yahooMailPassword) {
+      try {
+        const loginResult = await sendToContentScriptResilient(mail.source, {
+          type: 'YAHOO_LOGIN_WITH_CREDENTIALS',
+          payload: {
+            email: yahooMailEmail,
+            password: yahooMailPassword,
+          },
+        }, {
+          responseTimeoutMs: 45000,
+          logLabel: '填写 Yahoo 邮箱登录账号密码',
+        });
+        if (loginResult?.submitted) {
+          await addLog('Yahoo 邮箱：已自动填写登录账号密码并提交。', 'ok');
+        }
+      } catch (err) {
+        await addLog(`Yahoo 邮箱：自动填写登录账号密码失败，请在打开的页面手动完成登录。原因：${getErrorMessage(err)}`, 'warn');
+      }
+    }
+    await addLog(`${mail.label || '邮箱'}：已打开登录/收件箱页面。`, 'info');
+    return {
+      ok: true,
+      provider,
+      source: mail.source,
+      tabId,
+      url: targetUrl,
+    };
+  }
+
+  const tab = await chrome.tabs.create({ url: targetUrl, active: true });
+  await addLog(`${mail?.label || '邮箱'}：已打开登录页面。`, 'info');
+  return {
+    ok: true,
+    provider,
+    tabId: tab?.id ?? null,
+    url: targetUrl,
+  };
+}
+
 function normalizeInbucketOrigin(rawValue) {
   const value = (rawValue || '').trim();
   if (!value) return '';
@@ -7141,6 +7269,38 @@ async function runPreStep6CookieCleanup() {
   }
 
   await addLog(`步骤 6：已直接删除 ${removedCount} 个 ChatGPT / OpenAI cookies，准备继续获取链接并登录。`, 'ok');
+}
+
+async function runPreStep1CookieCleanup() {
+  if (!chrome.cookies?.getAll || !chrome.cookies?.remove) {
+    await addLog('步骤 1：当前浏览器不支持 cookies API，无法直接删除 ChatGPT / OpenAI cookies。', 'warn');
+    return;
+  }
+
+  await addLog('步骤 1：开始前先直接删除 ChatGPT / OpenAI cookies...', 'info');
+
+  const cookies = await collectCookiesForPreLoginCleanup();
+  let removedCount = 0;
+
+  for (const cookie of cookies) {
+    throwIfStopped();
+    if (await removeCookieDirectly(cookie)) {
+      removedCount += 1;
+    }
+  }
+
+  if (chrome.browsingData?.removeCookies) {
+    try {
+      await chrome.browsingData.removeCookies({
+        since: 0,
+        origins: PRE_LOGIN_COOKIE_CLEAR_ORIGINS,
+      });
+    } catch (err) {
+      await addLog(`步骤 1：browsingData 补扫 cookies 失败：${getErrorMessage(err)}`, 'warn');
+    }
+  }
+
+  await addLog(`步骤 1：已直接删除 ${removedCount} 个 ChatGPT / OpenAI cookies，准备打开官网。`, 'ok');
 }
 
 // ============================================================

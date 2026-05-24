@@ -6,7 +6,7 @@ const source = fs.readFileSync('background/steps/fetch-login-code.js', 'utf8');
 const globalScope = {};
 const api = new Function('self', `${source}; return self.MultiPageBackgroundStep8;`)(globalScope);
 
-test('step 8 uses yahoo refresh-then-resend polling cycle', async () => {
+test('step 8 uses yahoo refresh-only top-message polling cycle', async () => {
   let capturedOptions = null;
   const realDateNow = Date.now;
   const realSetTimeout = global.setTimeout;
@@ -62,13 +62,13 @@ test('step 8 uses yahoo refresh-then-resend polling cycle', async () => {
   }
 
   assert.equal(capturedOptions.requestFreshCodeFirst, false);
-  assert.equal(capturedOptions.lastResendAt, 700000);
-  assert.equal(capturedOptions.intervalMs, 5000);
+  assert.equal(capturedOptions.lastResendAt, 0);
+  assert.equal(capturedOptions.intervalMs, 15000);
   assert.equal(capturedOptions.maxAttempts, 60);
-  assert.equal(capturedOptions.refreshesBeforeResend, 5);
-  assert.equal(capturedOptions.maxResendRequests, 0);
+  assert.equal(capturedOptions.refreshesBeforeResend, 4);
+  assert.equal(capturedOptions.maxResendRequests, undefined);
   assert.equal(capturedOptions.keepRefreshingUntilCode, false);
-  assert.equal(capturedOptions.resendIntervalMs, 25000);
+  assert.equal(capturedOptions.resendIntervalMs, 60000);
 });
 
 test('step 8 yahoo mail config is normalized from legacy inbox url to standard all inbox', async () => {

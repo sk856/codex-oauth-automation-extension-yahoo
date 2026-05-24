@@ -43,7 +43,7 @@ test('verification flow keeps 2925 polling cadence in the default payload', () =
   assert.equal(step8Payload.intervalMs, 15000);
 });
 
-test('verification flow uses yahoo 5-second polling defaults when not overridden', () => {
+test('verification flow uses yahoo 15-second polling defaults when not overridden', () => {
   const helpers = api.createVerificationFlowHelpers({
     addLog: async () => {},
     chrome: { tabs: { update: async () => {} } },
@@ -75,9 +75,9 @@ test('verification flow uses yahoo 5-second polling defaults when not overridden
   const payload8 = helpers.getVerificationPollPayload(8, { email: 'user@example.com', mailProvider: 'yahoo' });
 
   assert.equal(payload4.maxAttempts, 60);
-  assert.equal(payload4.intervalMs, 5000);
+  assert.equal(payload4.intervalMs, 15000);
   assert.equal(payload8.maxAttempts, 60);
-  assert.equal(payload8.intervalMs, 5000);
+  assert.equal(payload8.intervalMs, 15000);
 });
 
 test('verification flow only enables 2925 target email matching in receive mode', () => {
@@ -187,6 +187,73 @@ test('verification flow runs beforeSubmit hook before filling the code', async (
     ['state', '654321'],
     ['complete', '654321'],
   ]);
+});
+
+test('verification flow uses resilient sender when filling code', async () => {
+  const fillAttempts = [];
+
+  const helpers = api.createVerificationFlowHelpers({
+    addLog: async () => {},
+    chrome: { tabs: { update: async () => {} } },
+    CLOUDFLARE_TEMP_EMAIL_PROVIDER: 'cloudflare-temp-email',
+    completeStepFromBackground: async () => {},
+    confirmCustomVerificationStepBypassRequest: async () => ({ confirmed: true }),
+    getHotmailVerificationPollConfig: () => ({}),
+    getHotmailVerificationRequestTimestamp: () => 0,
+    getState: async () => ({}),
+    getTabId: async () => 1,
+    HOTMAIL_PROVIDER: 'hotmail-api',
+    isStopError: () => false,
+    LUCKMAIL_PROVIDER: 'luckmail-api',
+    MAIL_2925_VERIFICATION_INTERVAL_MS: 15000,
+    MAIL_2925_VERIFICATION_MAX_ATTEMPTS: 15,
+    pollCloudflareTempEmailVerificationCode: async () => ({}),
+    pollHotmailVerificationCode: async () => ({}),
+    pollLuckmailVerificationCode: async () => ({}),
+    sendToContentScript: async (_source, message) => {
+      assert.notEqual(message.type, 'FILL_CODE');
+      return { requestedAt: Date.now() };
+    },
+    sendToContentScriptResilient: async (_source, message) => {
+      if (message.type === 'FILL_CODE') {
+        fillAttempts.push(message.payload.code);
+      }
+      return {};
+    },
+    sendToMailContentScriptResilient: async (_mail, message) => {
+      assert.equal(message.type, 'YAHOO_CHECK_TOP_MESSAGE');
+      return {
+        code: '889832',
+        emailTimestamp: Date.now(),
+        freshnessMatched: true,
+        topMessageFingerprint: 'top:889832',
+      };
+    },
+    setState: async () => {},
+    setStepStatus: async () => {},
+    sleepWithStop: async () => {},
+    throwIfStopped: () => {},
+    VERIFICATION_POLL_MAX_ROUNDS: 5,
+  });
+
+  await helpers.resolveVerificationStep(
+    4,
+    { email: 'user@yahoo.com', mailProvider: 'yahoo' },
+    {
+      provider: 'yahoo',
+      label: 'Yahoo 邮箱',
+      source: 'yahoo-mail',
+      url: 'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX',
+      inject: ['content/yahoo-mail.js'],
+      injectSource: 'yahoo-mail',
+    },
+    {
+      resendIntervalMs: 25000,
+      lastResendAt: Date.now(),
+    }
+  );
+
+  assert.deepStrictEqual(fillAttempts, ['889832']);
 });
 
 test('verification flow skips 2925 mailbox preclear when using a fixed login mail window and still clears after success', async () => {
@@ -635,7 +702,7 @@ test('verification flow keeps yahoo mailbox refreshing until code arrives', asyn
     sendToContentScript: async () => ({}),
     sendToMailContentScriptResilient: async (_mail, message) => {
       pollPayloads.push(message.payload);
-      return { code: '654321', emailTimestamp: 123 };
+      return { code: '654321', emailTimestamp: 123, freshnessMatched: true };
     },
     setState: async () => {},
     setStepStatus: async () => {},
@@ -765,6 +832,7 @@ test('verification flow reopens yahoo inbox before retrying a rejected code', as
       return {
         code: pollCount === 1 ? '111111' : '222222',
         emailTimestamp: pollCount,
+        freshnessMatched: true,
       };
     },
     setState: async () => {},
@@ -799,7 +867,7 @@ test('verification flow reopens yahoo inbox before retrying a rejected code', as
   assert.equal(reuseCalls[0][1], 'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX');
 });
 
-test('verification flow forces yahoo inbox before every poll and re-requests code after mailbox refreshes are exhausted', async () => {
+test('verification flow forces yahoo inbox before every poll without re-requesting code', async () => {
   const reuseCalls = [];
   const resendCalls = [];
   let pollCount = 0;
@@ -836,7 +904,7 @@ test('verification flow forces yahoo inbox before every poll and re-requests cod
       pollCount += 1;
       return pollCount === 1
         ? {}
-        : { code: '654321', emailTimestamp: 123 };
+        : { code: '654321', emailTimestamp: 123, freshnessMatched: true };
     },
     setState: async () => {},
     setStepStatus: async () => {},
@@ -866,13 +934,93 @@ test('verification flow forces yahoo inbox before every poll and re-requests cod
     }
   );
 
-  assert.deepStrictEqual(resendCalls, [4]);
+  assert.deepStrictEqual(resendCalls, []);
   assert.ok(reuseCalls.length >= 2);
   assert.equal(reuseCalls[0][0], 'yahoo-mail');
   assert.equal(reuseCalls[0][1], 'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX');
 });
 
-test('verification flow requests a fresh yahoo code again after invalid code submission', async () => {
+test('verification flow force reloads an already-open yahoo inbox tab with cache bypass', async () => {
+  const reloadCalls = [];
+  const sleepCalls = [];
+  let pollCount = 0;
+
+  const helpers = api.createVerificationFlowHelpers({
+    addLog: async () => {},
+    chrome: {
+      tabs: {
+        get: async () => ({ id: 77, url: 'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX', status: 'complete' }),
+        reload: async (tabId, options) => { reloadCalls.push({ tabId, options }); },
+        update: async () => {},
+      },
+    },
+    CLOUDFLARE_TEMP_EMAIL_PROVIDER: 'cloudflare-temp-email',
+    completeStepFromBackground: async () => {},
+    confirmCustomVerificationStepBypassRequest: async () => ({ confirmed: true }),
+    getHotmailVerificationPollConfig: () => ({}),
+    getHotmailVerificationRequestTimestamp: () => 0,
+    getState: async () => ({}),
+    getTabId: async (source) => source === 'yahoo-mail' ? 77 : 1,
+    HOTMAIL_PROVIDER: 'hotmail-api',
+    isStopError: () => false,
+    isTabAlive: async () => true,
+    LUCKMAIL_PROVIDER: 'luckmail-api',
+    MAIL_2925_VERIFICATION_INTERVAL_MS: 15000,
+    MAIL_2925_VERIFICATION_MAX_ATTEMPTS: 15,
+    pollCloudflareTempEmailVerificationCode: async () => ({}),
+    pollHotmailVerificationCode: async () => ({}),
+    pollLuckmailVerificationCode: async () => ({}),
+    reuseOrCreateTab: async () => { throw new Error('existing yahoo inbox should be reloaded, not recreated'); },
+    sendToContentScript: async (_source, message) => {
+      if (message.type === 'FILL_CODE') return {};
+      return {};
+    },
+    sendToMailContentScriptResilient: async () => {
+      pollCount += 1;
+      return pollCount === 1
+        ? { ok: false, code: null, reason: 'not ready' }
+        : { ok: true, code: '654321', emailTimestamp: 123, freshnessMatched: true };
+    },
+    setState: async () => {},
+    setStepStatus: async () => {},
+    sleepWithStop: async (ms) => { sleepCalls.push(ms); },
+    throwIfStopped: () => {},
+    VERIFICATION_POLL_MAX_ROUNDS: 5,
+  });
+
+  await helpers.resolveVerificationStep(
+    4,
+    {
+      email: 'user@example.com',
+      mailProvider: 'yahoo',
+      lastSignupCode: null,
+    },
+    {
+      provider: 'yahoo',
+      label: 'Yahoo 邮箱',
+      source: 'yahoo-mail',
+      url: 'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX',
+      inject: ['content/yahoo-mail.js'],
+      injectSource: 'yahoo-mail',
+    },
+    {
+      intervalMs: 15000,
+      maxAttempts: 60,
+      refreshesBeforeResend: 4,
+      resendIntervalMs: 60000,
+      requestFreshCodeFirst: false,
+      lastResendAt: 0,
+      keepRefreshingUntilCode: false,
+    }
+  );
+
+  assert.equal(pollCount, 2);
+  assert.ok(reloadCalls.length >= 2);
+  assert.deepStrictEqual(reloadCalls[0], { tabId: 77, options: { bypassCache: true } });
+  assert.equal(sleepCalls.includes(15000), true);
+});
+
+test('verification flow excludes rejected yahoo code and keeps refreshing inbox without re-requesting code', async () => {
   const resendCalls = [];
   const reuseCalls = [];
   let submitCount = 0;
@@ -912,6 +1060,7 @@ test('verification flow requests a fresh yahoo code again after invalid code sub
       return {
         code: pollCount === 1 ? '111111' : '222222',
         emailTimestamp: pollCount,
+        freshnessMatched: true,
       };
     },
     setState: async () => {},
@@ -943,7 +1092,7 @@ test('verification flow requests a fresh yahoo code again after invalid code sub
     }
   );
 
-  assert.deepStrictEqual(resendCalls, [4, 4]);
+  assert.deepStrictEqual(resendCalls, []);
   assert.ok(reuseCalls.length >= 1);
 });
 
@@ -1097,7 +1246,7 @@ test('verification flow yahoo does not pre-reject persisted last code before any
     },
     sendToMailContentScriptResilient: async (_mail, message) => {
       if (message.type === 'YAHOO_CHECK_TOP_MESSAGE') {
-        return { ok: true, code: '654321', emailTimestamp: 999 };
+        return { ok: true, code: '654321', emailTimestamp: 999, freshnessMatched: true };
       }
       return {};
     },
@@ -1124,13 +1273,12 @@ test('verification flow yahoo does not pre-reject persisted last code before any
       injectSource: 'yahoo-mail',
     },
     {
-      intervalMs: 5000,
+      intervalMs: 15000,
       maxAttempts: 60,
-      refreshesBeforeResend: 5,
-      resendIntervalMs: 15000,
+      refreshesBeforeResend: 4,
+      resendIntervalMs: 60000,
       requestFreshCodeFirst: false,
       lastResendAt: 0,
-      maxResendRequests: 0,
       keepRefreshingUntilCode: false,
     }
   );
@@ -1139,7 +1287,7 @@ test('verification flow yahoo does not pre-reject persisted last code before any
   assert.deepStrictEqual(completedCodes, ['654321']);
 });
 
-test('verification flow yahoo top-message branch does not use resend timestamp as filter window and always refreshes standard inbox url', async () => {
+test('verification flow yahoo top-message branch keeps filter window open and resends after four misses', async () => {
   const resendSteps = [];
   const reuseCalls = [];
   const yahooPayloads = [];
@@ -1180,7 +1328,7 @@ test('verification flow yahoo top-message branch does not use resend timestamp a
         if (topCheckCount <= 4) {
           return { ok: false, code: null, reason: '顶部仍未命中新验证码', emailTimestamp: topCheckCount };
         }
-        return { ok: true, code: '654321', emailTimestamp: 999 };
+        return { ok: true, code: '654321', emailTimestamp: 999, freshnessMatched: true };
       }
       return {};
     },
@@ -1207,18 +1355,17 @@ test('verification flow yahoo top-message branch does not use resend timestamp a
       injectSource: 'yahoo-mail',
     },
     {
-      intervalMs: 5000,
+      intervalMs: 15000,
       maxAttempts: 60,
-      refreshesBeforeResend: 5,
-      resendIntervalMs: 15000,
+      refreshesBeforeResend: 4,
+      resendIntervalMs: 60000,
       requestFreshCodeFirst: false,
       lastResendAt: 0,
-      maxResendRequests: 0,
       keepRefreshingUntilCode: false,
     }
   );
 
-  assert.deepStrictEqual(resendSteps, [4, 4]);
+  assert.deepStrictEqual(resendSteps, [4]);
   assert.equal(topCheckCount, 5);
   assert.ok(yahooPayloads.length >= 5);
   for (const payload of yahooPayloads) {
@@ -1234,6 +1381,103 @@ test('verification flow yahoo top-message branch does not use resend timestamp a
     assert.equal(call[0], 'yahoo-mail');
     assert.equal(call[1], 'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX');
   }
+});
+
+test('verification flow treats step 4 yahoo success code as stale during step 8', async () => {
+  const submittedCodes = [];
+  const yahooPayloads = [];
+  let topCheckCount = 0;
+
+  const helpers = api.createVerificationFlowHelpers({
+    addLog: async () => {},
+    chrome: { tabs: { update: async () => {} } },
+    CLOUDFLARE_TEMP_EMAIL_PROVIDER: 'cloudflare-temp-email',
+    completeStepFromBackground: async () => {},
+    confirmCustomVerificationStepBypassRequest: async () => ({ confirmed: true }),
+    getHotmailVerificationPollConfig: () => ({}),
+    getHotmailVerificationRequestTimestamp: () => 0,
+    getState: async () => ({}),
+    getTabId: async () => 1,
+    HOTMAIL_PROVIDER: 'hotmail-api',
+    isStopError: () => false,
+    LUCKMAIL_PROVIDER: 'luckmail-api',
+    MAIL_2925_VERIFICATION_INTERVAL_MS: 15000,
+    MAIL_2925_VERIFICATION_MAX_ATTEMPTS: 15,
+    pollCloudflareTempEmailVerificationCode: async () => ({}),
+    pollHotmailVerificationCode: async () => ({}),
+    pollLuckmailVerificationCode: async () => ({}),
+    reuseOrCreateTab: async () => {},
+    sendToContentScript: async (_source, message) => {
+      if (message.type === 'FILL_CODE') {
+        submittedCodes.push(message.payload.code);
+        return {};
+      }
+      if (message.type === 'RESEND_VERIFICATION_CODE') {
+        return {};
+      }
+      return {};
+    },
+    sendToMailContentScriptResilient: async (_mail, message) => {
+      if (message.type === 'YAHOO_CHECK_TOP_MESSAGE') {
+        yahooPayloads.push(message.payload);
+        topCheckCount += 1;
+        if (topCheckCount === 1) {
+          return {
+            ok: true,
+            code: '111111',
+            emailTimestamp: 1001,
+            freshnessMatched: true,
+            topMessageFingerprint: 'same-as-step4',
+          };
+        }
+        return {
+          ok: true,
+          code: '222222',
+          emailTimestamp: 1002,
+          freshnessMatched: true,
+          topMessageFingerprint: 'fresh-step8',
+        };
+      }
+      return {};
+    },
+    setState: async () => {},
+    setStepStatus: async () => {},
+    sleepWithStop: async () => {},
+    throwIfStopped: () => {},
+    VERIFICATION_POLL_MAX_ROUNDS: 5,
+  });
+
+  await helpers.resolveVerificationStep(
+    8,
+    {
+      email: 'user@example.com',
+      mailProvider: 'yahoo',
+      lastSignupCode: '111111',
+      lastLoginCode: null,
+    },
+    {
+      provider: 'yahoo',
+      label: 'Yahoo 邮箱',
+      source: 'yahoo-mail',
+      url: 'https://mail.yahoo.com/n/inbox/all?listFilter=ALL_INBOX',
+      inject: ['content/yahoo-mail.js'],
+      injectSource: 'yahoo-mail',
+    },
+    {
+      intervalMs: 15000,
+      maxAttempts: 60,
+      refreshesBeforeResend: 4,
+      resendIntervalMs: 60000,
+      requestFreshCodeFirst: false,
+      lastResendAt: 0,
+      keepRefreshingUntilCode: false,
+    }
+  );
+
+  assert.equal(topCheckCount, 2);
+  assert.deepStrictEqual(submittedCodes, ['222222']);
+  assert.equal(Array.isArray(yahooPayloads[0].excludeCodes), true);
+  assert.equal(yahooPayloads[0].excludeCodes.includes('111111'), true);
 });
 
 test('verification flow normalizes yahoo legacy inbox url back to standard all inbox during refresh', async () => {
@@ -1270,6 +1514,7 @@ test('verification flow normalizes yahoo legacy inbox url back to standard all i
           code: '654321',
           emailTimestamp: 999,
           topMessageFingerprint: 'all-inbox-normalized',
+          freshnessMatched: true,
         };
       }
       return {};
@@ -1297,13 +1542,12 @@ test('verification flow normalizes yahoo legacy inbox url back to standard all i
       injectSource: 'yahoo-mail',
     },
     {
-      intervalMs: 5000,
+      intervalMs: 15000,
       maxAttempts: 60,
-      refreshesBeforeResend: 5,
-      resendIntervalMs: 15000,
+      refreshesBeforeResend: 4,
+      resendIntervalMs: 60000,
       requestFreshCodeFirst: false,
       lastResendAt: 0,
-      maxResendRequests: 0,
       keepRefreshingUntilCode: false,
     }
   );
@@ -1348,6 +1592,7 @@ test('verification flow stores yahoo top fingerprint after successful top-messag
           code: '654321',
           emailTimestamp: 999,
           topMessageFingerprint: 'top-fingerprint-1',
+          freshnessMatched: true,
         };
       }
       return {};
@@ -1375,13 +1620,12 @@ test('verification flow stores yahoo top fingerprint after successful top-messag
       injectSource: 'yahoo-mail',
     },
     {
-      intervalMs: 5000,
+      intervalMs: 15000,
       maxAttempts: 60,
-      refreshesBeforeResend: 5,
-      resendIntervalMs: 15000,
+      refreshesBeforeResend: 4,
+      resendIntervalMs: 60000,
       requestFreshCodeFirst: false,
       lastResendAt: 0,
-      maxResendRequests: 0,
       keepRefreshingUntilCode: false,
     }
   );
@@ -1431,6 +1675,7 @@ test('verification flow rebuilds missing yahoo inbox tab with explicit logs befo
           code: '654321',
           emailTimestamp: 999,
           topMessageFingerprint: `rebuilt-${topCheckCount}`,
+          freshnessMatched: true,
         };
       }
       return {};
@@ -1458,13 +1703,12 @@ test('verification flow rebuilds missing yahoo inbox tab with explicit logs befo
       injectSource: 'yahoo-mail',
     },
     {
-      intervalMs: 5000,
+      intervalMs: 15000,
       maxAttempts: 60,
-      refreshesBeforeResend: 5,
-      resendIntervalMs: 15000,
+      refreshesBeforeResend: 4,
+      resendIntervalMs: 60000,
       requestFreshCodeFirst: false,
       lastResendAt: 0,
-      maxResendRequests: 0,
       keepRefreshingUntilCode: false,
     }
   );
@@ -1530,13 +1774,12 @@ test('verification flow throws explicit yahoo inbox rebuild error when tab is st
         injectSource: 'yahoo-mail',
       },
       {
-        intervalMs: 5000,
-        maxAttempts: 60,
-        refreshesBeforeResend: 5,
-        resendIntervalMs: 15000,
-        requestFreshCodeFirst: false,
-        lastResendAt: 0,
-        maxResendRequests: 0,
+        intervalMs: 15000,
+      maxAttempts: 60,
+      refreshesBeforeResend: 4,
+      resendIntervalMs: 60000,
+      requestFreshCodeFirst: false,
+      lastResendAt: 0,
         keepRefreshingUntilCode: false,
       }
     ),

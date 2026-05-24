@@ -31,7 +31,9 @@
       executeStepViaCompletionSignal,
       exportSettingsBundle,
       fetchGeneratedEmail,
+      openMailProviderLogin,
       finalizeStep3Completion,
+      rerunStep2FromSignupRecovery,
       finalizeIcloudAliasAfterSuccessfulFlow,
       findHotmailAccount,
       flushCommand,
@@ -97,6 +99,8 @@
       verifyHotmailAccount,
     } = deps;
 
+    const STEP3_RESTART_STEP2_PREFIX = 'STEP3_RESTART_STEP2::';
+
     async function appendManualAccountRunRecordIfNeeded(status, stateOverride = null, reason = '') {
       if (typeof appendAccountRunRecord !== 'function') {
         return null;
@@ -108,6 +112,31 @@
       }
 
       return appendAccountRunRecord(status, state, reason);
+    }
+
+    function isStep3RestartStep2Error(error) {
+      const message = String(error?.message || error || '');
+      return message.startsWith(STEP3_RESTART_STEP2_PREFIX);
+    }
+
+    async function handleStep3RestartToStep2(payload) {
+      await setStepStatus(3, 'skipped');
+      await addLog('步骤 3：提交密码后遇到“登录时出现问题，请稍后重试”页面，正在重新打开 ChatGPT 官网并回到步骤 2。', 'warn');
+
+      if (payload?.email) {
+        await setEmailState(payload.email);
+      }
+
+      if (typeof rerunStep2FromSignupRecovery === 'function') {
+        await rerunStep2FromSignupRecovery(payload || {});
+      }
+
+      notifyStepComplete(3, {
+        ...(payload || {}),
+        recoveredByStep2Restart: true,
+      });
+
+      return { ok: true, recoveredByStep2Restart: true };
     }
 
     async function ensureManualStepPrerequisites(step) {
@@ -268,6 +297,9 @@
               await finalizeStep3Completion(message.payload || {});
             }
           } catch (error) {
+            if (message.step === 3 && isStep3RestartStep2Error(error)) {
+              return handleStep3RestartToStep2(message.payload || {});
+            }
             if (typeof isCloudflareSecurityBlockedError === 'function' && isCloudflareSecurityBlockedError(error)) {
               const userMessage = typeof handleCloudflareSecurityBlocked === 'function'
                 ? await handleCloudflareSecurityBlocked(error)
@@ -464,8 +496,15 @@
           const totalRuns = normalizeRunCount(message.payload?.totalRuns || 1);
           const autoRunSkipFailures = Boolean(message.payload?.autoRunSkipFailures);
           const mode = message.payload?.mode === 'continue' ? 'continue' : 'restart';
+          const endStep = Number.isInteger(Number(message.payload?.endStep))
+            ? Number(message.payload.endStep)
+            : null;
           await setState({ autoRunSkipFailures });
-          startAutoRunLoop(totalRuns, { autoRunSkipFailures, mode });
+          const loopOptions = { autoRunSkipFailures, mode };
+          if (endStep !== null) {
+            loopOptions.endStep = endStep;
+          }
+          startAutoRunLoop(totalRuns, loopOptions);
           return { ok: true };
         }
 
@@ -483,11 +522,18 @@
             }
           }
           const totalRuns = normalizeRunCount(message.payload?.totalRuns || 1);
-          return await scheduleAutoRun(totalRuns, {
+          const endStep = Number.isInteger(Number(message.payload?.endStep))
+            ? Number(message.payload.endStep)
+            : null;
+          const scheduleOptions = {
             delayMinutes: message.payload?.delayMinutes,
             autoRunSkipFailures: Boolean(message.payload?.autoRunSkipFailures),
             mode: message.payload?.mode,
-          });
+          };
+          if (endStep !== null) {
+            scheduleOptions.endStep = endStep;
+          }
+          return await scheduleAutoRun(totalRuns, scheduleOptions);
         }
 
         case 'START_SCHEDULED_AUTO_RUN_NOW': {
@@ -738,6 +784,14 @@
           const email = await fetchGeneratedEmail(state, { ...(message.payload || {}), generator: 'duck' });
           await resumeAutoRun();
           return { ok: true, email };
+        }
+
+        case 'OPEN_MAIL_PROVIDER_LOGIN': {
+          clearStopRequest();
+          if (typeof openMailProviderLogin !== 'function') {
+            throw new Error('当前版本尚未接入邮箱登录页打开能力。');
+          }
+          return await openMailProviderLogin(message.payload || {});
         }
 
         case 'CHECK_ICLOUD_SESSION': {

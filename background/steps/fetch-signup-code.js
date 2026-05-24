@@ -2,10 +2,10 @@
   root.MultiPageBackgroundStep4 = factory();
 })(typeof self !== 'undefined' ? self : globalThis, function createBackgroundStep4Module() {
   const MAIL_2925_FILTER_LOOKBACK_MS = 10 * 60 * 1000;
-  const YAHOO_MAILBOX_REFRESH_INTERVAL_MS = 5 * 1000;
-  const YAHOO_MAILBOX_REFRESH_ROUNDS_BEFORE_RESEND = 5;
+  const YAHOO_MAILBOX_REFRESH_INTERVAL_MS = 15 * 1000;
+  const YAHOO_MAILBOX_REFRESH_ROUNDS_BEFORE_RESEND = 4;
   const YAHOO_MAILBOX_REFRESH_MAX_ATTEMPTS = 60;
-  const YAHOO_MAILBOX_RESEND_INTERVAL_MS = YAHOO_MAILBOX_REFRESH_INTERVAL_MS * YAHOO_MAILBOX_REFRESH_ROUNDS_BEFORE_RESEND;
+  const YAHOO_MAILBOX_RESEND_INTERVAL_MS = 60 * 1000;
 
   function createStep4Executor(deps = {}) {
     const {
@@ -175,7 +175,7 @@
         }
         await addLog(`步骤 4：将直接使用当前已登录的 ${mail.label} 轮询验证码。`, 'info');
       } else if (mail.provider === 'yahoo') {
-        await addLog('步骤 4：Yahoo 已切换为专用取码流程：从认证页先重新获取验证码，再跳转收件箱检查顶部邮件；不会在进入步骤 4 时预先打开旧收件箱轮询。', 'warn');
+        await addLog('步骤 4：Yahoo 已切换为专用取码流程：先检查收件箱顶部邮件；未读到时每 15 秒强制 reload，满 60 秒后重新发送验证码。', 'warn');
       } else {
         await addLog(`步骤 4：正在打开${mail.label}，并等待新验证码邮件到达...`);
         await focusOrOpenMailTab(mail);
@@ -196,11 +196,11 @@
         sessionKey: verificationSessionKey,
         disableTimeBudgetCap: mail.provider === '2925',
         requestFreshCodeFirst: shouldRequestFreshCodeFirst,
-        lastResendAt: useYahooMailboxRefreshResendCycle ? stepStartedAt : 0,
+        lastResendAt: 0,
         intervalMs: useYahooMailboxRefreshResendCycle ? YAHOO_MAILBOX_REFRESH_INTERVAL_MS : undefined,
         maxAttempts: useYahooMailboxRefreshResendCycle ? YAHOO_MAILBOX_REFRESH_MAX_ATTEMPTS : undefined,
         refreshesBeforeResend: useYahooMailboxRefreshResendCycle ? YAHOO_MAILBOX_REFRESH_ROUNDS_BEFORE_RESEND : undefined,
-        maxResendRequests: useYahooMailboxRefreshResendCycle ? 0 : undefined,
+        maxResendRequests: undefined,
         keepRefreshingUntilCode: useYahooMailboxRefreshResendCycle ? false : undefined,
         resendIntervalMs: (mail.provider === HOTMAIL_PROVIDER || mail.provider === '2925')
           ? 0

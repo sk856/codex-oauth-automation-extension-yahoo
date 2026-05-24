@@ -63,6 +63,7 @@ const contributionUpdateHintText = document.getElementById('contribution-update-
 const btnDismissContributionUpdateHint = document.getElementById('btn-dismiss-contribution-update-hint');
 const stepsProgress = document.getElementById('steps-progress');
 const btnAutoRun = document.getElementById('btn-auto-run');
+const btnAutoRun15 = document.getElementById('btn-auto-run-1-5');
 const btnAutoContinue = document.getElementById('btn-auto-continue');
 const autoContinueBar = document.getElementById('auto-continue-bar');
 const autoScheduleBar = document.getElementById('auto-schedule-bar');
@@ -182,6 +183,10 @@ const btnToggleMail2925List = document.getElementById('btn-toggle-mail2925-list'
 const mail2925FormShell = document.getElementById('mail2925-form-shell');
 const mail2925ListShell = document.getElementById('mail2925-list-shell');
 const mail2925AccountsList = document.getElementById('mail2925-accounts-list');
+const yahooMailSection = document.getElementById('yahoo-mail-section');
+const inputYahooMailEmail = document.getElementById('input-yahoo-mail-email');
+const inputYahooMailPassword = document.getElementById('input-yahoo-mail-password');
+const btnToggleYahooMailPassword = document.getElementById('btn-toggle-yahoo-mail-password');
 const inputLuckmailApiKey = document.getElementById('input-luckmail-api-key');
 const inputLuckmailBaseUrl = document.getElementById('input-luckmail-base-url');
 const selectLuckmailEmailType = document.getElementById('select-luckmail-email-type');
@@ -1462,6 +1467,9 @@ function syncScheduledCountdownTicker() {
 
 function setDefaultAutoRunButton() {
   btnAutoRun.disabled = false;
+  if (typeof btnAutoRun15 !== 'undefined' && btnAutoRun15) {
+    btnAutoRun15.disabled = false;
+  }
   inputRunCount.disabled = shouldLockRunCountToEmailPool();
   btnAutoRun.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg> 自动';
 }
@@ -1673,6 +1681,8 @@ function collectSettingsPayload() {
     mail2925Mode: getSelectedMail2925Mode(),
     mail2925UseAccountPool,
     currentMail2925AccountId: String(latestState?.currentMail2925AccountId || '').trim(),
+    yahooMailEmail: inputYahooMailEmail?.value.trim() || '',
+    yahooMailPassword: inputYahooMailPassword?.value || '',
     emailGenerator: selectEmailGenerator.value,
     customMailProviderPool: typeof normalizeCustomEmailPoolEntries === 'function'
       ? normalizeCustomEmailPoolEntries(inputCustomMailProviderPool?.value)
@@ -1935,6 +1945,9 @@ function applyAutoRunStatus(payload = currentAutoRun) {
 
   inputRunCount.disabled = currentAutoRun.autoRunning || shouldLockRunCountToEmailPool();
   btnAutoRun.disabled = currentAutoRun.autoRunning;
+  if (btnAutoRun15) {
+    btnAutoRun15.disabled = currentAutoRun.autoRunning;
+  }
   btnFetchEmail.disabled = locked
     || isCustomMailProvider()
     || usesCustomEmailPoolGenerator();
@@ -2107,6 +2120,12 @@ function applySettingsState(state) {
   }
   if (inputMail2925UseAccountPool) {
     inputMail2925UseAccountPool.checked = Boolean(state?.mail2925UseAccountPool);
+  }
+  if (inputYahooMailEmail) {
+    inputYahooMailEmail.value = state?.yahooMailEmail || '';
+  }
+  if (inputYahooMailPassword) {
+    inputYahooMailPassword.value = state?.yahooMailPassword || '';
   }
   setManagedAliasBaseEmailInputForProvider(restoredMailProvider, state);
   inputInbucketHost.value = state?.inbucketHost || '';
@@ -3141,6 +3160,9 @@ function updateMailProviderUI() {
   if (mail2925Section) {
     mail2925Section.style.display = useMail2925AccountPool ? '' : 'none';
   }
+  if (yahooMailSection) {
+    yahooMailSection.style.display = (useYahooProvider || useYahooGenerator) ? '' : 'none';
+  }
   if (luckmailSection) {
     luckmailSection.style.display = useLuckmail ? '' : 'none';
   }
@@ -3229,7 +3251,7 @@ function updateMailProviderUI() {
     autoHintText.textContent = '已启用随机子域名：扩展会按当前选中的 Temp 域名提交，并额外携带 enableRandomSubdomain；是否生效取决于后端 RANDOM_SUBDOMAIN_DOMAINS 配置。';
   }
   if (autoHintText && (useYahooProvider || (useEmailGenerator && useYahooGenerator))) {
-    autoHintText.textContent = 'Yahoo 需要你先手动登录。创建临时邮箱时会先删除旧临时邮箱，再创建新的临时邮箱。';
+    autoHintText.textContent = 'Yahoo 需要你先手动登录。创建临时邮箱时会保留已有临时邮箱，并直接点击 Disposable email addresses 的 Add 创建。';
   }
   if (useHotmail) {
     inputEmail.value = getCurrentHotmailEmail();
@@ -4040,6 +4062,13 @@ function syncVpsPasswordToggleLabel() {
   });
 }
 
+function syncYahooMailPasswordToggleLabel() {
+  syncToggleButtonLabel(btnToggleYahooMailPassword, inputYahooMailPassword, {
+    show: '显示 Yahoo 登录密码',
+    hide: '隐藏 Yahoo 登录密码',
+  });
+}
+
 async function maybeTakeoverAutoRun(actionLabel) {
   if (!isAutoRunPausedPhase()) {
     return true;
@@ -4178,6 +4207,11 @@ btnToggleVpsPassword.addEventListener('click', () => {
   syncVpsPasswordToggleLabel();
 });
 
+btnToggleYahooMailPassword?.addEventListener('click', () => {
+  inputYahooMailPassword.type = inputYahooMailPassword.type === 'password' ? 'text' : 'password';
+  syncYahooMailPasswordToggleLabel();
+});
+
 btnMailLogin?.addEventListener('click', async () => {
   const config = getMailProviderLoginConfig();
   const loginUrl = getMailProviderLoginUrl();
@@ -4186,7 +4220,19 @@ btnMailLogin?.addEventListener('click', async () => {
   }
 
   try {
-    await chrome.tabs.create({ url: loginUrl, active: true });
+    const response = await chrome.runtime.sendMessage({
+      type: 'OPEN_MAIL_PROVIDER_LOGIN',
+      source: 'sidepanel',
+      payload: {
+        provider: selectMailProvider?.value || latestState?.mailProvider || '',
+        url: loginUrl,
+        yahooMailEmail: inputYahooMailEmail?.value.trim() || '',
+        yahooMailPassword: inputYahooMailPassword?.value || '',
+      },
+    });
+    if (response?.error) {
+      throw new Error(response.error);
+    }
   } catch (err) {
     showToast(`打开${config.label}失败：${err.message}`, 'error');
   }
@@ -4294,7 +4340,8 @@ autoStartModal?.addEventListener('click', (event) => {
 });
 btnAutoStartClose?.addEventListener('click', () => resolveModalChoice(null));
 
-async function startAutoRunFromCurrentSettings() {
+async function startAutoRunFromCurrentSettings(options = {}) {
+  const endStep = Number.isInteger(Number(options.endStep)) ? Number(options.endStep) : null;
   let contributionSnapshot = null;
   try {
     contributionSnapshot = await refreshContributionContentHint();
@@ -4332,7 +4379,7 @@ async function startAutoRunFromCurrentSettings() {
   );
   inputAutoSkipFailuresThreadIntervalMinutes.value = String(fallbackThreadIntervalMinutes);
 
-  if (shouldOfferAutoModeChoice()) {
+  if (!endStep && shouldOfferAutoModeChoice()) {
     const startStep = getFirstUnfinishedStep();
     const runningStep = getRunningSteps()[0] ?? null;
     const choice = await openAutoStartChoiceDialog(startStep, { runningStep });
@@ -4354,6 +4401,7 @@ async function startAutoRunFromCurrentSettings() {
   }
 
   btnAutoRun.disabled = true;
+  if (typeof btnAutoRun15 !== 'undefined' && btnAutoRun15) btnAutoRun15.disabled = true;
   inputRunCount.disabled = true;
   const delayEnabled = inputAutoDelayEnabled.checked;
   const delayMinutes = normalizeAutoDelayMinutes(inputAutoDelayMinutes.value);
@@ -4372,6 +4420,7 @@ async function startAutoRunFromCurrentSettings() {
       contributionNickname,
       contributionQq,
       mode,
+      endStep,
     },
   });
   if (response?.error) {
@@ -4386,6 +4435,17 @@ btnAutoRun.addEventListener('click', async () => {
     await startAutoRunFromCurrentSettings();
   } catch (err) {
     setDefaultAutoRunButton();
+    inputRunCount.disabled = shouldLockRunCountToEmailPool();
+    showToast(err.message, 'error');
+  }
+});
+
+btnAutoRun15?.addEventListener('click', async () => {
+  try {
+    await startAutoRunFromCurrentSettings({ endStep: 5 });
+  } catch (err) {
+    setDefaultAutoRunButton();
+    if (typeof btnAutoRun15 !== 'undefined' && btnAutoRun15) btnAutoRun15.disabled = false;
     inputRunCount.disabled = shouldLockRunCountToEmailPool();
     showToast(err.message, 'error');
   }
@@ -4937,6 +4997,19 @@ inputTempEmailUseRandomSubdomain?.addEventListener('change', () => {
   saveSettings({ silent: true }).catch(() => { });
 });
 
+[inputYahooMailEmail, inputYahooMailPassword].forEach((input) => {
+  input?.addEventListener('input', () => {
+    markSettingsDirty(true);
+    scheduleSettingsAutoSave();
+  });
+  input?.addEventListener('blur', () => {
+    if (input === inputYahooMailEmail) {
+      inputYahooMailEmail.value = inputYahooMailEmail.value.trim();
+    }
+    saveSettings({ silent: true }).catch(() => { });
+  });
+});
+
 inputAutoSkipFailuresThreadIntervalMinutes.addEventListener('input', () => {
   markSettingsDirty(true);
   scheduleSettingsAutoSave();
@@ -5357,6 +5430,7 @@ restoreState().then(() => {
   syncPasswordToggleLabel();
   syncVpsUrlToggleLabel();
   syncVpsPasswordToggleLabel();
+  syncYahooMailPasswordToggleLabel();
   updatePanelModeUI();
   updateButtonStates();
   updateStatusDisplay(latestState);

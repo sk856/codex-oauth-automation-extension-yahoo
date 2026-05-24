@@ -211,6 +211,150 @@ test('message router marks step 3 failed when post-submit finalize fails', async
   assert.deepStrictEqual(response, { ok: true, error: '步骤 3 提交后仍停留在密码页。' });
 });
 
+test('message router reruns step 2 when step 3 finalize detects login problem page', async () => {
+  const { router, events } = createRouter({
+    finalizeStep3Completion: async () => {
+      throw new Error('STEP3_RESTART_STEP2::登录时出现问题，请稍后重试。');
+    },
+  });
+
+  const rerunPayloads = [];
+  const callOrder = [];
+  const recoveryRouter = api.createMessageRouter({
+    ...router,
+  });
+
+  const { router: patchedRouter, events: patchedEvents } = createRouter({
+    finalizeStep3Completion: async () => {
+      throw new Error('STEP3_RESTART_STEP2::登录时出现问题，请稍后重试。');
+    },
+  });
+
+  patchedRouter.__unused = recoveryRouter;
+
+  const rerunRouter = api.createMessageRouter({
+    addLog: async (message, level) => {
+      patchedEvents.logs.push({ message, level });
+    },
+    appendAccountRunRecord: async () => null,
+    batchUpdateLuckmailPurchases: async () => {},
+    buildLocalhostCleanupPrefix: () => '',
+    buildLuckmailSessionSettingsPayload: () => ({}),
+    buildPersistentSettingsPayload: () => ({}),
+    broadcastDataUpdate: () => {},
+    cancelScheduledAutoRun: async () => {},
+    checkIcloudSession: async () => {},
+    clearAutoRunTimerAlarm: async () => {},
+    clearLuckmailRuntimeState: async () => {},
+    clearStopRequest: () => {},
+    closeLocalhostCallbackTabs: async () => {},
+    closeTabsByUrlPrefix: async () => {},
+    deleteHotmailAccount: async () => {},
+    deleteHotmailAccounts: async () => {},
+    deleteIcloudAlias: async () => {},
+    deleteUsedIcloudAliases: async () => {},
+    disableUsedLuckmailPurchases: async () => {},
+    doesStepUseCompletionSignal: () => false,
+    ensureMail2925MailboxSession: async () => {},
+    ensureManualInteractionAllowed: async () => ({}),
+    executeStep: async () => {},
+    executeStepViaCompletionSignal: async () => {},
+    exportSettingsBundle: async () => ({}),
+    fetchGeneratedEmail: async () => '',
+    finalizeStep3Completion: async () => {
+      throw new Error('STEP3_RESTART_STEP2::登录时出现问题，请稍后重试。');
+    },
+    rerunStep2FromSignupRecovery: async (payload) => {
+      callOrder.push('rerunStep2');
+      rerunPayloads.push(payload);
+    },
+    finalizeIcloudAliasAfterSuccessfulFlow: async () => {},
+    findHotmailAccount: async () => null,
+    flushCommand: async () => {},
+    getCurrentLuckmailPurchase: () => null,
+    getPendingAutoRunTimerPlan: () => null,
+    getSourceLabel: () => '',
+    getState: async () => ({ stepStatuses: { 3: 'pending' } }),
+    getTabId: async () => null,
+    getStopRequested: () => false,
+    handleAutoRunLoopUnhandledError: async () => {},
+    handleCloudflareSecurityBlocked: async (error) => error?.message || String(error || ''),
+    importSettingsBundle: async () => {},
+    invalidateDownstreamAfterStepRestart: async () => {},
+    isCloudflareSecurityBlockedError: () => false,
+    isAutoRunLockedState: () => false,
+    isHotmailProvider: () => false,
+    isLocalhostOAuthCallbackUrl: () => true,
+    isLuckmailProvider: () => false,
+    isStopError: () => false,
+    isTabAlive: async () => false,
+    launchAutoRunTimerPlan: async () => {},
+    listIcloudAliases: async () => [],
+    listLuckmailPurchasesForManagement: async () => [],
+    normalizeHotmailAccounts: (items) => items,
+    normalizeRunCount: (value) => value,
+    AUTO_RUN_TIMER_KIND_SCHEDULED_START: 'scheduled',
+    notifyStepComplete: (step, payload) => {
+      callOrder.push(`notifyStepComplete:${step}`);
+      patchedEvents.notifyCompletions.push({ step, payload });
+    },
+    notifyStepError: (step, error) => {
+      patchedEvents.notifyErrors.push({ step, error });
+    },
+    patchHotmailAccount: async () => {},
+    registerTab: async () => {},
+    requestStop: async () => {},
+    resetState: async () => {},
+    resumeAutoRun: async () => {},
+    scheduleAutoRun: async () => {},
+    selectLuckmailPurchase: async () => {},
+    setCurrentHotmailAccount: async () => {},
+    setEmailState: async (email) => {
+      patchedEvents.emailStates.push(email);
+    },
+    setEmailStateSilently: async () => {},
+    setIcloudAliasPreservedState: async () => {},
+    setIcloudAliasUsedState: async () => {},
+    setLuckmailPurchaseDisabledState: async () => {},
+    setLuckmailPurchasePreservedState: async () => {},
+    setLuckmailPurchaseUsedState: async () => {},
+    setPersistentSettings: async () => {},
+    setState: async () => {},
+    setStepStatus: async (step, status) => {
+      patchedEvents.stepStatuses.push({ step, status });
+    },
+    skipAutoRunCountdown: async () => false,
+    skipStep: async () => {},
+    startAutoRunLoop: async () => {},
+    syncHotmailAccounts: async () => {},
+    testHotmailAccountMailAccess: async () => {},
+    upsertHotmailAccount: async () => {},
+    verifyHotmailAccount: async () => {},
+  });
+
+  const response = await rerunRouter.handleMessage({
+    type: 'STEP_COMPLETE',
+    step: 3,
+    source: 'signup-page',
+    payload: {
+      email: 'user@example.com',
+      signupVerificationRequestedAt: 123,
+    },
+  }, {});
+
+  assert.deepStrictEqual(rerunPayloads, [
+    {
+      email: 'user@example.com',
+      signupVerificationRequestedAt: 123,
+    },
+  ]);
+  assert.deepStrictEqual(patchedEvents.stepStatuses, [{ step: 3, status: 'skipped' }]);
+  assert.deepStrictEqual(callOrder, ['rerunStep2', 'notifyStepComplete:3']);
+  assert.deepStrictEqual(patchedEvents.notifyErrors, []);
+  assert.deepStrictEqual(response, { ok: true, recoveredByStep2Restart: true });
+  assert.equal(patchedEvents.logs.some(({ message }) => /回到步骤 2/.test(message)), true);
+});
+
 test('message router stops the flow and surfaces cloudflare security block errors', async () => {
   const { router, events } = createRouter();
 

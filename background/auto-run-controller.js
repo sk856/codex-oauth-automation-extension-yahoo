@@ -188,6 +188,7 @@
         attemptRun: currentRuntime.autoRunAttemptRun,
         autoRunSessionId: currentRuntime.autoRunSessionId,
         autoRunSkipFailures,
+        endStep: options.endStep,
         roundSummaries,
         countdownTitle: '线程间隔中',
         countdownNote: `第 ${Math.min(targetRun + 1, totalRuns)}/${totalRuns} 轮即将开始`,
@@ -220,6 +221,7 @@
         attemptRun: nextAttemptRun,
         autoRunSessionId: runtime.get().autoRunSessionId,
         autoRunSkipFailures,
+        endStep: options.endStep,
         roundSummaries,
         countdownTitle: '线程间隔中',
         countdownNote: `第 ${targetRun}/${totalRuns} 轮第 ${nextAttemptRun} 次尝试即将开始`,
@@ -445,6 +447,7 @@
               totalRuns,
               attemptRuns: attemptRun,
               continued: useExistingProgress,
+              endStep: options.endStep,
             });
 
             roundSummary.status = 'success';
@@ -593,6 +596,7 @@
               try {
                 const parkedForRetry = await waitBeforeAutoRunRetry(targetRun, totalRuns, attemptRun + 1, {
                   autoRunSkipFailures,
+                  endStep: options.endStep,
                   roundSummaries,
                 });
                 if (parkedForRetry) {
@@ -662,6 +666,7 @@
         try {
           const parkedForNextRound = await waitBetweenAutoRunRounds(targetRun, totalRuns, roundSummary, {
             autoRunSkipFailures,
+            endStep: options.endStep,
             roundSummaries,
           });
           if (parkedForNextRound) {

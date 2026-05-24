@@ -84,6 +84,35 @@ test('step 2 keeps password flow when landing on password page', async () => {
   ]);
 });
 
+test('step 2 force reopens chatgpt entry when requested', async () => {
+  const logs = [];
+  const tabUpdates = [];
+
+  const executor = step2Api.createStep2Executor({
+    addLog: async (message, level = 'info') => {
+      logs.push({ message, level });
+    },
+    chrome: { tabs: { update: async (...args) => { tabUpdates.push(args); } } },
+    completeStepFromBackground: async () => {},
+    ensureContentScriptReadyOnTab: async () => {},
+    ensureSignupEntryPageReady: async () => ({ tabId: 18 }),
+    ensureSignupPostEmailPageReadyInTab: async () => ({
+      state: 'password_page',
+      url: 'https://auth.openai.com/create-account/password',
+    }),
+    getTabId: async () => 12,
+    isTabAlive: async () => true,
+    resolveSignupEmailForFlow: async () => 'user@example.com',
+    sendToContentScriptResilient: async () => ({ submitted: true }),
+    SIGNUP_PAGE_INJECT_FILES: [],
+  });
+
+  await executor.executeStep2({ email: 'user@example.com' }, { forceReopenEntry: true });
+
+  assert.equal(tabUpdates.length, 0);
+  assert.equal(logs.some(({ message }) => /重新打开 ChatGPT 官网，并从注册入口重新开始当前轮流程/.test(message)), true);
+});
+
 test('signup flow helper recognizes email verification page as post-email landing page', async () => {
   let ensureCalls = 0;
   let passwordReadyChecks = 0;
@@ -131,6 +160,282 @@ test('signup flow helper recognizes email verification page as post-email landin
   });
   assert.equal(ensureCalls, 1);
   assert.equal(passwordReadyChecks, 0);
+});
+
+test('signup flow helper recovers step 2 retry page after operation timed out before confirming landing page', async () => {
+  let ensureCalls = 0;
+  const messages = [];
+
+  const helpers = signupFlowApi.createSignupFlowHelpers({
+    addLog: async () => {},
+    buildGeneratedAliasEmail: () => '',
+    chrome: {
+      tabs: {
+        get: async () => ({
+          id: 41,
+          url: 'https://auth.openai.com/create-account/password',
+        }),
+      },
+    },
+    ensureContentScriptReadyOnTab: async () => {
+      ensureCalls += 1;
+      if (ensureCalls === 1) {
+        throw new Error('Something went wrong. Operation timed out.');
+      }
+    },
+    ensureHotmailAccountForFlow: async () => ({}),
+    ensureLuckmailPurchaseForFlow: async () => ({}),
+    isGeneratedAliasProvider: () => false,
+    isHotmailProvider: () => false,
+    isLuckmailProvider: () => false,
+    isSignupEmailVerificationPageUrl: () => false,
+    isSignupPasswordPageUrl: (url) => /\/create-account\/password(?:[/?#]|$)/i.test(url || ''),
+    reuseOrCreateTab: async () => 41,
+    sendToContentScriptResilient: async (_source, message) => {
+      messages.push(message);
+      if (message.type === 'RECOVER_AUTH_RETRY_PAGE') {
+        return { recovered: true, clickCount: 1 };
+      }
+      if (message.type === 'ENSURE_SIGNUP_PASSWORD_PAGE_READY') {
+        return { ready: true };
+      }
+      return {};
+    },
+    setEmailState: async () => {},
+    SIGNUP_ENTRY_URL: 'https://chatgpt.com/',
+    SIGNUP_PAGE_INJECT_FILES: [],
+    waitForTabUrlMatch: async () => ({
+      id: 41,
+      url: 'https://auth.openai.com/create-account/password',
+    }),
+  });
+
+  const result = await helpers.ensureSignupPostEmailPageReadyInTab(41, 2);
+
+  assert.deepStrictEqual(result, {
+    ready: true,
+    state: 'password_page',
+    url: 'https://auth.openai.com/create-account/password',
+  });
+  assert.equal(ensureCalls, 2);
+  assert.equal(messages.some((message) => message.type === 'RECOVER_AUTH_RETRY_PAGE'), true);
+});
+
+test('signup flow helper recovers step 2 retry page when post-email navigation itself times out', async () => {
+  const messages = [];
+  let waitForTabCalls = 0;
+
+  const helpers = signupFlowApi.createSignupFlowHelpers({
+    addLog: async () => {},
+    buildGeneratedAliasEmail: () => '',
+    chrome: {
+      tabs: {
+        get: async () => ({
+          id: 45,
+          url: 'https://auth.openai.com/create-account/password',
+        }),
+      },
+    },
+    ensureContentScriptReadyOnTab: async () => {},
+    ensureHotmailAccountForFlow: async () => ({}),
+    ensureLuckmailPurchaseForFlow: async () => ({}),
+    isGeneratedAliasProvider: () => false,
+    isHotmailProvider: () => false,
+    isLuckmailProvider: () => false,
+    isSignupEmailVerificationPageUrl: () => false,
+    isSignupPasswordPageUrl: (url) => /\/create-account\/password(?:[/?#]|$)/i.test(url || ''),
+    reuseOrCreateTab: async () => 45,
+    sendToContentScriptResilient: async (_source, message) => {
+      messages.push(message);
+      if (message.type === 'RECOVER_AUTH_RETRY_PAGE') {
+        return { recovered: true, clickCount: 1 };
+      }
+      if (message.type === 'ENSURE_SIGNUP_PASSWORD_PAGE_READY') {
+        return { ready: true };
+      }
+      return {};
+    },
+    setEmailState: async () => {},
+    SIGNUP_ENTRY_URL: 'https://chatgpt.com/',
+    SIGNUP_PAGE_INJECT_FILES: [],
+    waitForTabUrlMatch: async () => {
+      waitForTabCalls += 1;
+      if (waitForTabCalls === 1) {
+        return null;
+      }
+      return {
+        id: 45,
+        url: 'https://auth.openai.com/create-account/password',
+      };
+    },
+  });
+
+  const result = await helpers.ensureSignupPostEmailPageReadyInTab(45, 2);
+
+  assert.deepStrictEqual(result, {
+    ready: true,
+    state: 'password_page',
+    url: 'https://auth.openai.com/create-account/password',
+  });
+  assert.equal(waitForTabCalls, 2);
+  assert.equal(messages.some((message) => message.type === 'RECOVER_AUTH_RETRY_PAGE'), true);
+});
+
+test('signup flow helper recovers step 2 retry page when password-page confirmation times out', async () => {
+  const messages = [];
+  let passwordReadyCalls = 0;
+
+  const helpers = signupFlowApi.createSignupFlowHelpers({
+    addLog: async () => {},
+    buildGeneratedAliasEmail: () => '',
+    chrome: {
+      tabs: {
+        get: async () => ({
+          id: 43,
+          url: 'https://auth.openai.com/create-account/password',
+        }),
+      },
+    },
+    ensureContentScriptReadyOnTab: async () => {},
+    ensureHotmailAccountForFlow: async () => ({}),
+    ensureLuckmailPurchaseForFlow: async () => ({}),
+    isGeneratedAliasProvider: () => false,
+    isHotmailProvider: () => false,
+    isLuckmailProvider: () => false,
+    isSignupEmailVerificationPageUrl: () => false,
+    isSignupPasswordPageUrl: (url) => /\/create-account\/password(?:[/?#]|$)/i.test(url || ''),
+    reuseOrCreateTab: async () => 43,
+    sendToContentScriptResilient: async (_source, message) => {
+      messages.push(message);
+      if (message.type === 'RECOVER_AUTH_RETRY_PAGE') {
+        return { recovered: true, clickCount: 1 };
+      }
+      if (message.type === 'ENSURE_SIGNUP_PASSWORD_PAGE_READY') {
+        passwordReadyCalls += 1;
+        if (passwordReadyCalls === 1) {
+          throw new Error('Oops. Operation timed out.');
+        }
+        return { ready: true };
+      }
+      return {};
+    },
+    setEmailState: async () => {},
+    SIGNUP_ENTRY_URL: 'https://chatgpt.com/',
+    SIGNUP_PAGE_INJECT_FILES: [],
+    waitForTabUrlMatch: async () => ({
+      id: 43,
+      url: 'https://auth.openai.com/create-account/password',
+    }),
+  });
+
+  const result = await helpers.ensureSignupPostEmailPageReadyInTab(43, 2);
+
+  assert.deepStrictEqual(result, {
+    ready: true,
+    state: 'password_page',
+    url: 'https://auth.openai.com/create-account/password',
+  });
+  assert.equal(passwordReadyCalls, 2);
+  assert.equal(messages.some((message) => message.type === 'RECOVER_AUTH_RETRY_PAGE'), true);
+});
+
+test('signup flow helper recovers step 2 retry page when password-page confirmation returns retry error', async () => {
+  const messages = [];
+  let passwordReadyCalls = 0;
+
+  const helpers = signupFlowApi.createSignupFlowHelpers({
+    addLog: async () => {},
+    buildGeneratedAliasEmail: () => '',
+    chrome: {
+      tabs: {
+        get: async () => ({
+          id: 44,
+          url: 'https://auth.openai.com/create-account/password',
+        }),
+      },
+    },
+    ensureContentScriptReadyOnTab: async () => {},
+    ensureHotmailAccountForFlow: async () => ({}),
+    ensureLuckmailPurchaseForFlow: async () => ({}),
+    isGeneratedAliasProvider: () => false,
+    isHotmailProvider: () => false,
+    isLuckmailProvider: () => false,
+    isSignupEmailVerificationPageUrl: () => false,
+    isSignupPasswordPageUrl: (url) => /\/create-account\/password(?:[/?#]|$)/i.test(url || ''),
+    reuseOrCreateTab: async () => 44,
+    sendToContentScriptResilient: async (_source, message) => {
+      messages.push(message);
+      if (message.type === 'RECOVER_AUTH_RETRY_PAGE') {
+        return { recovered: true, clickCount: 1 };
+      }
+      if (message.type === 'ENSURE_SIGNUP_PASSWORD_PAGE_READY') {
+        passwordReadyCalls += 1;
+        if (passwordReadyCalls === 1) {
+          return { error: 'Something went wrong. Operation timed out.' };
+        }
+        return { ready: true };
+      }
+      return {};
+    },
+    setEmailState: async () => {},
+    SIGNUP_ENTRY_URL: 'https://chatgpt.com/',
+    SIGNUP_PAGE_INJECT_FILES: [],
+    waitForTabUrlMatch: async () => ({
+      id: 44,
+      url: 'https://auth.openai.com/create-account/password',
+    }),
+  });
+
+  const result = await helpers.ensureSignupPostEmailPageReadyInTab(44, 2);
+
+  assert.deepStrictEqual(result, {
+    ready: true,
+    state: 'password_page',
+    url: 'https://auth.openai.com/create-account/password',
+  });
+  assert.equal(passwordReadyCalls, 2);
+  assert.equal(messages.some((message) => message.type === 'RECOVER_AUTH_RETRY_PAGE'), true);
+});
+
+test('signup flow helper does not recover unrelated step 2 content-script failures', async () => {
+  const helpers = signupFlowApi.createSignupFlowHelpers({
+    addLog: async () => {},
+    buildGeneratedAliasEmail: () => '',
+    chrome: {
+      tabs: {
+        get: async () => ({
+          id: 42,
+          url: 'https://auth.openai.com/create-account/password',
+        }),
+      },
+    },
+    ensureContentScriptReadyOnTab: async () => {
+      throw new Error('页面脚本注入失败');
+    },
+    ensureHotmailAccountForFlow: async () => ({}),
+    ensureLuckmailPurchaseForFlow: async () => ({}),
+    isGeneratedAliasProvider: () => false,
+    isHotmailProvider: () => false,
+    isLuckmailProvider: () => false,
+    isSignupEmailVerificationPageUrl: () => false,
+    isSignupPasswordPageUrl: (url) => /\/create-account\/password(?:[/?#]|$)/i.test(url || ''),
+    reuseOrCreateTab: async () => 42,
+    sendToContentScriptResilient: async () => {
+      throw new Error('不应进入认证重试页恢复');
+    },
+    setEmailState: async () => {},
+    SIGNUP_ENTRY_URL: 'https://chatgpt.com/',
+    SIGNUP_PAGE_INJECT_FILES: [],
+    waitForTabUrlMatch: async () => ({
+      id: 42,
+      url: 'https://auth.openai.com/create-account/password',
+    }),
+  });
+
+  await assert.rejects(
+    () => helpers.ensureSignupPostEmailPageReadyInTab(42, 2),
+    /页面脚本注入失败/
+  );
 });
 
 test('signup flow helper reuses existing managed alias email when it is still compatible', async () => {

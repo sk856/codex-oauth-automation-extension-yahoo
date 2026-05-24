@@ -25,6 +25,7 @@
       pollLuckmailVerificationCode,
       reuseOrCreateTab,
       sendToContentScript,
+      sendToContentScriptResilient,
       sendToMailContentScriptResilient,
       setState,
       sleepWithStop,
@@ -38,6 +39,19 @@
 
     function getVerificationCodeLabel(step) {
       return step === 4 ? '注册' : '登录';
+    }
+
+    function getYahooRejectedCodesFromState(step, state = {}) {
+      const rejectedCodes = [];
+
+      if (step === 8) {
+        const lastSignupCode = String(state?.lastSignupCode || '').trim();
+        if (lastSignupCode) {
+          rejectedCodes.push(lastSignupCode);
+        }
+      }
+
+      return rejectedCodes;
     }
 
     function getVerificationResendStateKey() {
@@ -179,7 +193,7 @@
           targetEmail: state.email,
           mail2925MatchTargetEmail,
           maxAttempts: is2925Provider ? MAIL_2925_VERIFICATION_MAX_ATTEMPTS : defaultStandardMaxAttempts,
-          intervalMs: is2925Provider ? MAIL_2925_VERIFICATION_INTERVAL_MS : (isYahooProvider ? 5000 : 3000),
+          intervalMs: is2925Provider ? MAIL_2925_VERIFICATION_INTERVAL_MS : (isYahooProvider ? 15000 : 3000),
           keepRefreshingUntilCode: isYahooProvider,
           ...overrides,
         };
@@ -192,7 +206,7 @@
         targetEmail: String(state?.step8VerificationTargetEmail || '').trim() || state.email,
         mail2925MatchTargetEmail,
         maxAttempts: is2925Provider ? MAIL_2925_VERIFICATION_MAX_ATTEMPTS : defaultStandardMaxAttempts,
-        intervalMs: is2925Provider ? MAIL_2925_VERIFICATION_INTERVAL_MS : (isYahooProvider ? 5000 : 3000),
+        intervalMs: is2925Provider ? MAIL_2925_VERIFICATION_INTERVAL_MS : (isYahooProvider ? 15000 : 3000),
         keepRefreshingUntilCode: isYahooProvider,
         ...overrides,
       };
@@ -542,6 +556,57 @@
       throw new Error(`步骤 ${step}：Yahoo ${contextLabel}仍未能定位到可用标签页（source=${sourceLabel}，tabId=${snapshot?.tabId ?? 'null'}）。请停止当前流程后重试。`);
     }
 
+    async function waitForTabReloadComplete(tabId, timeoutMs = 30000) {
+      if (!Number.isInteger(tabId) || typeof chrome?.tabs?.get !== 'function') {
+        return;
+      }
+
+      const startedAt = Date.now();
+      while (Date.now() - startedAt < timeoutMs) {
+        throwIfStopped();
+        try {
+          const tab = await chrome.tabs.get(tabId);
+          if (tab?.status === 'complete') {
+            return;
+          }
+        } catch {
+          return;
+        }
+        await sleepWithStop(250);
+      }
+    }
+
+    async function forceReloadYahooMailTab(step, mail, snapshot, targetUrl, waitMs) {
+      const mailTabId = snapshot?.alive && Number.isInteger(snapshot.tabId)
+        ? snapshot.tabId
+        : null;
+
+      if (!Number.isInteger(mailTabId)) {
+        return false;
+      }
+
+      if (typeof chrome?.tabs?.update === 'function') {
+        await chrome.tabs.update(mailTabId, { active: true }).catch(() => {});
+      }
+
+      if (typeof chrome?.tabs?.reload === 'function') {
+        await addLog(`步骤 ${step}：Yahoo 收件箱已打开，正在强制 reload tabId=${mailTabId} bypassCache=true。`, 'warn');
+        await chrome.tabs.reload(mailTabId, { bypassCache: true });
+        await waitForTabReloadComplete(mailTabId);
+      } else if (typeof chrome?.tabs?.update === 'function') {
+        await addLog(`步骤 ${step}：当前环境不支持 chrome.tabs.reload，改用重新导航到 Yahoo 收件箱 ${targetUrl}。`, 'warn');
+        await chrome.tabs.update(mailTabId, { url: targetUrl, active: true });
+      } else {
+        return false;
+      }
+
+      await assertYahooMailTabAvailable(step, mail, '强制刷新后');
+      if (waitMs > 0) {
+        await sleepWithStop(waitMs);
+      }
+      return true;
+    }
+
     async function reopenYahooMailTabIfNeeded(step, mail, error) {
       const reopenUrl = parseYahooReopenRequirement(error);
       if (!reopenUrl || mail?.provider !== 'yahoo' || typeof reuseOrCreateTab !== 'function') {
@@ -631,12 +696,25 @@
       const logLevel = options.logLevel || 'info';
       const snapshotBefore = await getYahooMailTabSnapshot(normalizedMail);
       const hasReusableTab = snapshotBefore.alive && Number.isInteger(snapshotBefore.tabId);
+      const forceReload = Boolean(options.forceReload);
 
       if (hasReusableTab && typeof chrome?.tabs?.get === 'function') {
         try {
           const currentTab = await chrome.tabs.get(snapshotBefore.tabId);
           const currentUrl = String(currentTab?.url || '').trim();
           if (currentUrl && currentUrl.includes('/n/inbox')) {
+            if (forceReload) {
+              if (logMessage) {
+                await addLog(logMessage, logLevel);
+              }
+              const reloaded = await forceReloadYahooMailTab(step, normalizedMail, snapshotBefore, targetUrl, waitMs);
+              if (reloaded) {
+                if (mail && typeof mail === 'object' && mail.url !== targetUrl) {
+                  mail.url = targetUrl;
+                }
+                return true;
+              }
+            }
             await addLog(`步骤 ${step}：Yahoo 收件箱标签页已在目标 URL，跳过重复导航 tabId=${snapshotBefore.tabId}`, 'info');
             if (waitMs > 0) {
               await sleepWithStop(waitMs);
@@ -701,13 +779,21 @@
       if (state[stateKey] && pollOverrides?.seedRejectedCodesFromState !== false) {
         rejectedCodes.add(state[stateKey]);
       }
+      for (const code of getYahooRejectedCodesFromState(step, state)) {
+        if (code) rejectedCodes.add(code);
+      }
       for (const code of (pollOverrides.excludeCodes || [])) {
         if (code) rejectedCodes.add(code);
       }
 
-      const refreshIntervalMs = Math.max(1000, Number(pollOverrides.intervalMs) || 5000);
+      const refreshIntervalMs = Math.max(1000, Number(pollOverrides.intervalMs) || 15000);
+      const resendIntervalMs = Math.max(refreshIntervalMs, Number(pollOverrides.resendIntervalMs) || 60000);
       const maxPageRefreshes = Math.max(1, Math.floor(Number(pollOverrides.maxAttempts) || 60));
-      const refreshesBeforeResend = Math.max(1, Math.floor(Number(pollOverrides.refreshesBeforeResend) || 12));
+      const refreshesBeforeResend = Math.max(
+        1,
+        Math.floor(Number(pollOverrides.refreshesBeforeResend) || Math.ceil(resendIntervalMs / refreshIntervalMs))
+      );
+      const maxResendRequests = resolveMaxResendRequests(pollOverrides);
       const payloadOverrides = { ...pollOverrides };
       delete payloadOverrides.excludeCodes;
       delete payloadOverrides.intervalMs;
@@ -721,9 +807,11 @@
       delete payloadOverrides.filterAfterTimestamp;
 
       let totalPageRefreshes = 0;
-      let resendCycle = 0;
+      let refreshCycle = 0;
       let lastError = null;
       let lastResendAt = Number(pollOverrides.lastResendAt) || 0;
+      let usedResendRequests = 0;
+      let requestedAtForFreshness = lastResendAt || Math.max(0, Number(pollOverrides.filterAfterTimestamp) || 0);
       let lastObservedTopMessageFingerprint = String(pollOverrides.previousTopMessageFingerprint || state.lastYahooTopMessageFingerprint || '').trim();
       const previousAcceptedEmailTimestamp = Math.max(0, Number(pollOverrides.previousAcceptedEmailTimestamp || state.lastEmailTimestamp || 0) || 0);
 
@@ -731,18 +819,15 @@
 
       while (totalPageRefreshes < maxPageRefreshes) {
         throwIfStopped();
-        resendCycle += 1;
-        await addLog(`步骤 ${step}：Yahoo 第 ${resendCycle} 轮开始：先在认证页重新获取${getVerificationCodeLabel(step)}验证码，再跳转收件箱检查顶部邮件。当前总刷新=${totalPageRefreshes}/${maxPageRefreshes}`, 'warn');
-        lastResendAt = await requestVerificationCodeResend(step, {
-          ...pollOverrides,
-          allowMissingSignupTab: true,
-        });
-        await addLog(`步骤 ${step}：认证页重新获取${getVerificationCodeLabel(step)}验证码已完成 requestedAt=${lastResendAt}`, 'warn');
+        refreshCycle += 1;
+        const cycleStartedAt = Date.now();
+        await addLog(`步骤 ${step}：Yahoo 第 ${refreshCycle} 轮开始：直接切到收件箱检查顶部邮件；未读到时每 15 秒强制 reload，满 60 秒后重新获取${getVerificationCodeLabel(step)}验证码。当前总刷新=${totalPageRefreshes}/${maxPageRefreshes}`, 'warn');
 
         await ensureYahooInboxBeforePolling(step, mail, {
           logMessage: `步骤 ${step}：已跳转到 Yahoo 收件箱页面，开始检查最顶部验证码邮件。`,
           logLevel: 'warn',
           waitMs: 2500,
+          forceReload: true,
         });
 
         let refreshesThisCycle = 0;
@@ -758,12 +843,12 @@
             keepRefreshingUntilCode: false,
             yahooTopRowOnly: true,
             filterAfterTimestamp: 0,
-            requestedAt: lastResendAt,
+            requestedAt: requestedAtForFreshness,
             previousTopMessageFingerprint: lastObservedTopMessageFingerprint,
             previousAcceptedEmailTimestamp,
             yahooFreshnessSkewMs: Math.max(refreshIntervalMs * 2, 180000),
           });
-          await addLog(`步骤 ${step}：准备检查 Yahoo 顶部邮件 cycle=${resendCycle} cycleRefresh=${refreshesThisCycle}/${maxCycleRefreshes} totalRefresh=${totalPageRefreshes}/${maxPageRefreshes} excludedCodes=${[...rejectedCodes].join(',') || '(none)'}`, 'info');
+          await addLog(`步骤 ${step}：准备检查 Yahoo 顶部邮件 cycle=${refreshCycle} cycleRefresh=${refreshesThisCycle}/${maxCycleRefreshes} totalRefresh=${totalPageRefreshes}/${maxPageRefreshes} excludedCodes=${[...rejectedCodes].join(',') || '(none)'}`, 'info');
 
           const timedPoll = await applyMailPollingTimeBudget(
             step,
@@ -782,12 +867,13 @@
                 source: 'background',
                 payload: {
                   ...timedPoll.payload,
-                  intervalMs: refreshIntervalMs,
-                  maxAttempts: 1,
-                  keepRefreshingUntilCode: false,
-                  yahooTopRowOnly: true,
-                  filterAfterTimestamp: 0,
-                },
+                intervalMs: refreshIntervalMs,
+                maxAttempts: 1,
+                keepRefreshingUntilCode: false,
+                yahooTopRowOnly: true,
+                filterAfterTimestamp: 0,
+                requestedAt: requestedAtForFreshness,
+              },
               },
               {
                 timeoutMs: Math.min(timedPoll.timeoutMs, 30000),
@@ -822,7 +908,7 @@
               return {
                 ...result,
                 lastResendAt,
-                remainingResendRequests: 0,
+                remainingResendRequests: Math.max(0, maxResendRequests - usedResendRequests),
                 totalPageRefreshes,
               };
             } else {
@@ -840,20 +926,35 @@
             await addLog(`步骤 ${step}：保持 Yahoo 收件箱在前台，${Math.round(refreshIntervalMs / 1000)} 秒后执行第 ${totalPageRefreshes}/${maxPageRefreshes} 次页面刷新并再次检查顶部邮件。`, 'warn');
             await sleepWithStop(refreshIntervalMs);
             const refreshed = await ensureYahooInboxBeforePolling(step, mail, {
-              logMessage: `步骤 ${step}：正在执行 Yahoo 收件箱前台刷新 cycle=${resendCycle} cycleRefresh=${refreshesThisCycle}/${maxCycleRefreshes} totalRefresh=${totalPageRefreshes}/${maxPageRefreshes}`,
+              logMessage: `步骤 ${step}：正在执行 Yahoo 收件箱前台刷新 cycle=${refreshCycle} cycleRefresh=${refreshesThisCycle}/${maxCycleRefreshes} totalRefresh=${totalPageRefreshes}/${maxPageRefreshes}`,
               logLevel: 'warn',
               waitMs: 2500,
+              forceReload: true,
             });
             if (!refreshed) {
               await addLog(`步骤 ${step}：Yahoo 收件箱前台刷新未能通过标签页导航执行，继续在当前邮箱页直接检查顶部邮件。`, 'warn');
             } else {
-              await addLog(`步骤 ${step}：Yahoo 收件箱前台刷新已触发 cycle=${resendCycle} cycleRefresh=${refreshesThisCycle}/${maxCycleRefreshes} totalRefresh=${totalPageRefreshes}/${maxPageRefreshes}`, 'warn');
+              await addLog(`步骤 ${step}：Yahoo 收件箱前台刷新已触发 cycle=${refreshCycle} cycleRefresh=${refreshesThisCycle}/${maxCycleRefreshes} totalRefresh=${totalPageRefreshes}/${maxPageRefreshes}`, 'warn');
             }
           }
         }
 
         if (refreshesThisCycle >= maxCycleRefreshes) {
-          await addLog(`步骤 ${step}：连续 ${refreshesThisCycle} 次前台刷新仍未命中顶部验证码，返回认证页重新获取验证码。`, 'warn');
+          const remainingResendRequests = Math.max(0, maxResendRequests - usedResendRequests);
+          if (remainingResendRequests > 0) {
+            const elapsedSinceCycleStartedMs = Math.max(0, Date.now() - cycleStartedAt);
+            const remainingBeforeResendMs = Math.max(0, resendIntervalMs - elapsedSinceCycleStartedMs);
+            if (remainingBeforeResendMs > 0) {
+              await addLog(`步骤 ${step}：Yahoo 已强制刷新 ${refreshesThisCycle} 次但仍未命中，距离 60 秒重发间隔还差 ${Math.ceil(remainingBeforeResendMs / 1000)} 秒，继续等待。`, 'warn');
+              await sleepWithStop(remainingBeforeResendMs);
+            }
+            lastResendAt = await requestVerificationCodeResend(step, pollOverrides);
+            usedResendRequests += 1;
+            requestedAtForFreshness = lastResendAt;
+            await addLog(`步骤 ${step}：连续 ${refreshesThisCycle} 次、满 ${Math.round(resendIntervalMs / 1000)} 秒强制刷新仍未命中顶部验证码，已重新发送验证码，剩余自动重发 ${remainingResendRequests - 1} 次。`, 'warn');
+          } else {
+            await addLog(`步骤 ${step}：连续 ${refreshesThisCycle} 次前台强制刷新仍未命中顶部验证码，自动重发次数已用尽，将继续刷新 Yahoo 收件箱。`, 'warn');
+          }
         }
       }
 
@@ -863,7 +964,7 @@
     async function pollFreshVerificationCodeWithResendInterval(step, state, mail, pollOverrides = {}) {
       mail = withResolvedMailProvider(mail, state);
       if (mail?.provider === 'yahoo') {
-        throw new Error(`步骤 ${step}：Yahoo 旧版定时邮箱轮询路径已禁用，仅允许“先重发、再跳转收件箱、只检查顶部邮件、前台每 5 秒刷新”的专用逻辑。`);
+        throw new Error(`步骤 ${step}：Yahoo 旧版定时邮箱轮询路径已禁用，仅允许“直接跳转收件箱、只检查顶部邮件、前台每 15 秒强制刷新、每 60 秒重发验证码”的专用逻辑。`);
       }
 
       const stateKey = getVerificationCodeStateKey(step);
@@ -1049,10 +1150,10 @@
       }
 
       if (mail.provider === 'yahoo') {
-        const refreshesBeforeResend = Math.max(1, Number(pollOverrides.refreshesBeforeResend) || 5);
-        const refreshIntervalSeconds = Math.max(1, Math.round((Number(pollOverrides.intervalMs) || 5000) / 1000));
+        const refreshesBeforeResend = Math.max(1, Number(pollOverrides.refreshesBeforeResend) || 4);
+        const refreshIntervalSeconds = Math.max(1, Math.round((Number(pollOverrides.intervalMs) || 15000) / 1000));
         const maxRefreshAttempts = Math.max(1, Number(pollOverrides.maxAttempts) || 60);
-        await addLog(`步骤 ${step}：本次将走 Yahoo 专用前台刷新取码逻辑：先重发，再跳转收件箱，只检查顶部邮件，前台每 ${refreshIntervalSeconds} 秒刷新一次，连续 ${refreshesBeforeResend} 次未命中就回认证页重新获取验证码，总刷新上限 ${maxRefreshAttempts} 次。`, 'warn');
+        await addLog(`步骤 ${step}：本次将走 Yahoo 专用前台刷新取码逻辑：直接跳转收件箱，只检查顶部邮件，前台每 ${refreshIntervalSeconds} 秒强制 reload 一次，连续 ${refreshesBeforeResend} 次仍未命中则按 60 秒间隔重新发送验证码，总刷新上限 ${maxRefreshAttempts} 次。`, 'warn');
         return pollYahooVerificationCodeWithForegroundRefresh(step, state, mail, pollOverrides);
       }
 
@@ -1180,14 +1281,24 @@
 
       let result;
       try {
-        result = await sendToContentScript('signup-page', {
+        const fillMessage = {
           type: 'FILL_CODE',
           step,
           source: 'background',
           payload: { code },
-        }, {
-          responseTimeoutMs,
-        });
+        };
+        if (typeof sendToContentScriptResilient === 'function') {
+          result = await sendToContentScriptResilient('signup-page', fillMessage, {
+            timeoutMs: Math.min(Math.max(12000, responseTimeoutMs), step === 8 ? 50000 : 35000),
+            retryDelayMs: 500,
+            responseTimeoutMs,
+            logMessage: `步骤 ${step}：认证页消息通道暂未就绪，正在等待页面重新连接后填写${getVerificationCodeLabel(step)}验证码...`,
+          });
+        } else {
+          result = await sendToContentScript('signup-page', fillMessage, {
+            responseTimeoutMs,
+          });
+        }
       } catch (err) {
         const message = String(err?.message || err || '');
         if (/A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received/i.test(message)) {
@@ -1323,8 +1434,15 @@
       if (state[stateKey] && !ignorePersistedLastCode && mail?.provider !== 'yahoo') {
         rejectedCodes.add(state[stateKey]);
       }
+      if (mail?.provider === 'yahoo') {
+        for (const code of getYahooRejectedCodesFromState(step, state)) {
+          if (code) rejectedCodes.add(code);
+        }
+      }
 
       let nextFilterAfterTimestamp = options.filterAfterTimestamp ?? null;
+      const keepExplicitFilterAfterTimestamp = options.filterAfterTimestamp !== undefined
+        && options.filterAfterTimestamp !== null;
       const requestFreshCodeFirst = options.requestFreshCodeFirst !== undefined
         ? Boolean(options.requestFreshCodeFirst)
         : (hotmailPollConfig?.requestFreshCodeFirst ?? false);
@@ -1341,6 +1459,10 @@
       let lastResendAt = Number(options.lastResendAt) || 0;
 
       const updateFilterAfterTimestampForVerificationStep = async (requestedAt) => {
+        if (keepExplicitFilterAfterTimestamp) {
+          await addLog(`步骤 ${step}：已显式指定时间过滤戳 ${nextFilterAfterTimestamp}，重新发送后保持不变。`, 'info');
+          return nextFilterAfterTimestamp;
+        }
         if (requestedAt && typeof requestedAt === 'number' && requestedAt > 0) {
           nextFilterAfterTimestamp = requestedAt;
           await addLog(`步骤 ${step}：更新时间过滤戳为 ${requestedAt}（${new Date(requestedAt).toISOString()}）`, 'info');
@@ -1351,7 +1473,7 @@
       await clear2925MailboxBeforePolling(step, mail, options);
 
       if (requestFreshCodeFirst && mail?.provider === 'yahoo') {
-        await addLog(`步骤 ${step}：Yahoo 专用取码流程禁止在进入主循环前额外预发一次验证码；将直接进入“每轮先重发、再切邮箱顶部检查”的专用分支。`, 'warn');
+        await addLog(`步骤 ${step}：Yahoo 专用取码流程禁止在进入主循环前额外预发一次验证码；将直接进入“先检查邮箱顶部，15 秒强制 reload，60 秒后重发”的专用分支。`, 'warn');
       }
 
       if (requestFreshCodeFirst && mail?.provider !== 'yahoo') {
@@ -1441,14 +1563,25 @@
             }
 
             if (mail?.provider === 'yahoo') {
-              await addLog(`步骤 ${step}：Yahoo 验证码被页面拒绝：${submitResult.errorText || result.code}，将重新回到收件箱刷新并重新获取验证码。`, 'warn');
+              await addLog(`步骤 ${step}：Yahoo 验证码被页面拒绝，已排除 ${result.code}，继续按 15 秒强制 reload / 60 秒重发节奏检查收件箱顶部邮件。`, 'warn');
               continue;
             }
 
+            // 计算距离上次重发的时间
+            const timeSinceLastResend = Date.now() - lastResendAt;
+            const resendInterval = Number(pollOptions.resendIntervalMs) || 60000;
+            const waitTime = Math.max(0, resendInterval - timeSinceLastResend);
+
+            if (waitTime > 0) {
+              await addLog(`步骤 ${step}：验证码错误，等待 ${Math.ceil(waitTime / 1000)} 秒后再重新获取验证码（避免频繁重发触发风控）...`, 'warn');
+              await sleepWithStop(waitTime);
+            }
+
+            // 手动触发一次重发
             lastResendAt = await requestVerificationCodeResend(step, options);
             remainingAutomaticResendCount -= 1;
             await updateFilterAfterTimestampForVerificationStep(lastResendAt);
-            await addLog(`步骤 ${step}：提交失败后已请求新验证码（${attempt + 1}/${maxSubmitAttempts}）...`, 'warn');
+            await addLog(`步骤 ${step}：已重新发送验证码，继续轮询...`, 'warn');
             continue;
           }
 

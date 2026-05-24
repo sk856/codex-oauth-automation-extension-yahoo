@@ -14,9 +14,10 @@ test('step 1 closes startup yahoo/chatgpt tabs before opening ChatGPT homepage',
     cleanupStartupTabsBeforeFlowStart: async () => { order.push('cleanup'); },
     completeStepFromBackground: async () => { order.push('complete'); },
     openSignupEntryTab: async () => { order.push('open'); },
+    runPreStep1CookieCleanup: async () => { order.push('cookies'); },
   });
 
   await executor.executeStep1();
 
-  assert.deepStrictEqual(order, ['cleanup', 'log', 'open', 'complete']);
+  assert.deepStrictEqual(order, ['cleanup', 'cookies', 'log', 'open', 'complete']);
 });

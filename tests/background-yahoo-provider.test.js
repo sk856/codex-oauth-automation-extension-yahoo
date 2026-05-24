@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 
 const source = fs.readFileSync('background.js', 'utf8');
+const messageRouterSource = fs.readFileSync('background/message-router.js', 'utf8');
 
 function extractFunction(name) {
   const markers = [`async function ${name}(`, `function ${name}(`];
@@ -83,4 +84,26 @@ return { getMailConfig };
     inject: ['content/activation-utils.js', 'content/utils.js', 'content/yahoo-mail.js'],
     injectSource: 'yahoo-mail',
   });
+});
+
+test('background exposes yahoo mail login through managed source tab opening', () => {
+  assert.match(source, /async function openMailProviderLogin\(payload = \{\}\)/);
+  assert.match(source, /const mail = getMailConfig\(\{\s*\.\.\.state,\s*mailProvider: provider,/);
+  assert.match(source, /await reuseOrCreateTab\(mail\.source, targetUrl, \{/);
+  assert.match(source, /injectSource: mail\.injectSource/);
+  assert.match(source, /chrome\.tabs\.update\(tabId, \{ active: true \}\)/);
+  assert.match(source, /openMailProviderLogin,/);
+  assert.match(messageRouterSource, /openMailProviderLogin,/);
+  assert.match(messageRouterSource, /case 'OPEN_MAIL_PROVIDER_LOGIN':/);
+  assert.match(messageRouterSource, /return await openMailProviderLogin\(message\.payload \|\| \{\}\);/);
+});
+
+test('background persists yahoo mailbox credentials', () => {
+  assert.match(source, /yahooMailEmail: '',/);
+  assert.match(source, /yahooMailPassword: '',/);
+  assert.match(source, /case 'yahooMailEmail':\s*return String\(value \|\| ''\)\.trim\(\);/);
+  assert.match(source, /case 'yahooMailPassword':\s*return String\(value \|\| ''\);/);
+  assert.match(source, /type: 'YAHOO_LOGIN_WITH_CREDENTIALS'/);
+  assert.match(source, /email: yahooMailEmail,/);
+  assert.match(source, /password: yahooMailPassword,/);
 });

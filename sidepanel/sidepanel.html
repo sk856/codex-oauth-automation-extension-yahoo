@@ -43,6 +43,7 @@
           </svg>
           自动
         </button>
+        <button id="btn-auto-run-1-5" class="btn btn-outline btn-sm" title="只自动执行步骤 1-5">1-5</button>
         <button id="btn-stop" class="btn btn-danger" title="停止当前流程" disabled>停止</button>
       </div>
       <button id="btn-reset" class="btn btn-ghost" title="重置全部步骤">
@@ -544,6 +545,27 @@
         <div id="mail2925-accounts-list" class="hotmail-accounts-list"></div>
       </div>
     </div>
+
+    <div id="yahoo-mail-section" class="data-card hotmail-card" style="display:none;">
+      <div class="section-mini-header">
+        <div class="section-mini-copy">
+          <span class="section-label">Yahoo 邮箱登录</span>
+          <span class="data-value">用于登录 Yahoo 邮箱、创建临时邮箱和读取验证码</span>
+        </div>
+      </div>
+      <div class="data-row">
+        <span class="data-label">邮箱</span>
+        <input type="text" id="input-yahoo-mail-email" class="data-input" placeholder="name@yahoo.com" />
+      </div>
+      <div class="data-row">
+        <span class="data-label">密码</span>
+        <div class="input-with-icon">
+          <input type="password" id="input-yahoo-mail-password" class="data-input data-input-with-icon" placeholder="Yahoo 登录密码" />
+          <button id="btn-toggle-yahoo-mail-password" class="input-icon-btn" type="button" aria-label="显示 Yahoo 登录密码" title="显示 Yahoo 登录密码"></button>
+        </div>
+      </div>
+    </div>
+
     <div id="luckmail-section" class="data-card luckmail-card" style="display:none;">
       <div class="section-mini-header">
         <div class="section-mini-copy">

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 
 const source = fs.readFileSync('sidepanel/sidepanel.js', 'utf8');
+const html = fs.readFileSync('sidepanel/sidepanel.html', 'utf8');
 
 function extractFunction(name) {
   const markers = [`async function ${name}(`, `function ${name}(`];
@@ -71,4 +72,21 @@ return { getEmailGeneratorUiCopy };
     successVerb: '创建',
     label: 'Yahoo 临时邮箱',
   });
+});
+
+test('sidepanel opens yahoo login through background source manager', () => {
+  assert.match(source, /\[YAHOO_PROVIDER\]: \{\s*label: 'Yahoo 邮箱',\s*url: 'https:\/\/mail\.yahoo\.com\/n\/inbox\/priority'/);
+  assert.match(source, /type: 'OPEN_MAIL_PROVIDER_LOGIN'/);
+  assert.match(source, /provider: selectMailProvider\?\.value \|\| latestState\?\.mailProvider/);
+});
+
+test('sidepanel contains yahoo mailbox credential card', () => {
+  assert.match(html, /id="yahoo-mail-section"/);
+  assert.match(html, /id="input-yahoo-mail-email"/);
+  assert.match(html, /id="input-yahoo-mail-password"/);
+  assert.match(html, /id="btn-toggle-yahoo-mail-password"/);
+  assert.match(source, /yahooMailEmail: inputYahooMailEmail\?\.value\.trim\(\) \|\| ''/);
+  assert.match(source, /yahooMailPassword: inputYahooMailPassword\?\.value \|\| ''/);
+  assert.match(source, /yahooMailSection\.style\.display = \(useYahooProvider \|\| useYahooGenerator\) \? '' : 'none';/);
+  assert.match(source, /type: 'YAHOO_LOGIN_WITH_CREDENTIALS'|yahooMailEmail: inputYahooMailEmail\?\.value\.trim\(\) \|\| ''/);
 });

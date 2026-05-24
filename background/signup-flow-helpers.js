@@ -25,6 +25,9 @@
       waitForTabUrlMatch,
     } = deps;
 
+    const STEP2_RECOVERABLE_TIMEOUT_PATTERN = /operation\s+timed\s+out|请求超时|操作超时|something\s+went\s+wrong[\s\S]*timed\s+out|oops[\s\S]*timed\s+out|请稍后重试[\s\S]*(?:超时|重试)/i;
+    const STEP2_RECOVERY_MAX_ATTEMPTS = 3;
+
     async function openSignupEntryTab(step = 1) {
       const tabId = await reuseOrCreateTab('signup-page', SIGNUP_ENTRY_URL, {
         inject: SIGNUP_PAGE_INJECT_FILES,
@@ -72,77 +75,142 @@
       return '';
     }
 
-    async function ensureSignupPostEmailPageReadyInTab(tabId, step = 2, options = {}) {
-      const { skipUrlWait = false } = options;
-      let landingUrl = '';
-      let landingState = '';
+    function shouldRecoverStep2RetryPage(error) {
+      const message = String(error?.message || error || '').trim();
+      return STEP2_RECOVERABLE_TIMEOUT_PATTERN.test(message);
+    }
 
-      if (!skipUrlWait) {
-        const matchedTab = await waitForTabUrlMatch(tabId, (url) => Boolean(resolveSignupPostEmailState(url)), {
-          timeoutMs: 45000,
-          retryDelayMs: 300,
-        });
-        if (!matchedTab) {
-          throw new Error('等待邮箱提交后的页面跳转超时，请检查页面是否仍停留在邮箱输入页。');
-        }
-
-        landingUrl = matchedTab.url || '';
-        landingState = resolveSignupPostEmailState(landingUrl);
+    async function recoverStep2RetryPageIfNeeded(step, error) {
+      if (step !== 2 || !shouldRecoverStep2RetryPage(error)) {
+        throw error;
       }
 
-      if (!landingState) {
-        try {
-          const currentTab = await chrome.tabs.get(tabId);
-          landingUrl = landingUrl || currentTab?.url || '';
-          landingState = resolveSignupPostEmailState(landingUrl);
-        } catch {
-          landingUrl = landingUrl || '';
-        }
+      if (typeof addLog === 'function') {
+        await addLog(`步骤 2：提交邮箱后检测到认证超时/重试页，正在自动点击“重试”后继续确认落地页面：${messageFromError(error)}`, 'warn');
       }
 
-      if (!landingState) {
-        throw new Error(`邮箱提交后未能识别当前页面，既不是密码页也不是邮箱验证码页。URL: ${landingUrl || 'unknown'}`);
-      }
-
-      await ensureContentScriptReadyOnTab('signup-page', tabId, {
-        inject: SIGNUP_PAGE_INJECT_FILES,
-        injectSource: 'signup-page',
-        timeoutMs: 45000,
-        retryDelayMs: 900,
-        logMessage: landingState === 'verification_page'
-          ? `步骤 ${step}：邮箱验证码页仍在加载，正在等待页面恢复...`
-          : `步骤 ${step}：密码页仍在加载，正在重试连接内容脚本...`,
+      const recoveryResult = await sendToContentScriptResilient('signup-page', {
+        type: 'RECOVER_AUTH_RETRY_PAGE',
+        step,
+        source: 'background',
+        payload: {
+          flow: 'signup',
+          logLabel: '步骤 2：提交邮箱后检测到认证重试页，正在点击“重试”恢复',
+          step,
+          timeoutMs: 15000,
+        },
+      }, {
+        timeoutMs: 20000,
+        retryDelayMs: 700,
+        maxRecoveryAttempts: 2,
+        logMessage: '步骤 2：认证重试页恢复中，等待页面重新就绪...',
       });
 
-      if (landingState === 'verification_page') {
+      if (recoveryResult?.error) {
+        throw new Error(recoveryResult.error);
+      }
+    }
+
+    async function ensureSignupPostEmailPageReadyInTab(tabId, step = 2, options = {}) {
+      const { skipUrlWait = false } = options;
+      const maxRecoveryAttempts = step === 2 ? STEP2_RECOVERY_MAX_ATTEMPTS : 1;
+
+      for (let attempt = 1; attempt <= maxRecoveryAttempts; attempt += 1) {
+        let landingUrl = '';
+        let landingState = '';
+
+        if (!skipUrlWait) {
+          const matchedTab = await waitForTabUrlMatch(tabId, (url) => Boolean(resolveSignupPostEmailState(url)), {
+            timeoutMs: 45000,
+            retryDelayMs: 300,
+          });
+          if (!matchedTab) {
+            if (step === 2 && attempt < maxRecoveryAttempts) {
+              await recoverStep2RetryPageIfNeeded(step, new Error('Operation timed out while waiting for signup post-email navigation.'));
+              continue;
+            }
+            throw new Error('等待邮箱提交后的页面跳转超时，请检查页面是否仍停留在邮箱输入页。');
+          }
+
+          landingUrl = matchedTab.url || '';
+          landingState = resolveSignupPostEmailState(landingUrl);
+        }
+
+        if (!landingState) {
+          try {
+            const currentTab = await chrome.tabs.get(tabId);
+            landingUrl = landingUrl || currentTab?.url || '';
+            landingState = resolveSignupPostEmailState(landingUrl);
+          } catch {
+            landingUrl = landingUrl || '';
+          }
+        }
+
+        if (!landingState) {
+          throw new Error(`邮箱提交后未能识别当前页面，既不是密码页也不是邮箱验证码页。URL: ${landingUrl || 'unknown'}`);
+        }
+
+        try {
+          await ensureContentScriptReadyOnTab('signup-page', tabId, {
+            inject: SIGNUP_PAGE_INJECT_FILES,
+            injectSource: 'signup-page',
+            timeoutMs: 45000,
+            retryDelayMs: 900,
+            logMessage: landingState === 'verification_page'
+              ? `步骤 ${step}：邮箱验证码页仍在加载，正在等待页面恢复...`
+              : `步骤 ${step}：密码页仍在加载，正在重试连接内容脚本...`,
+          });
+        } catch (error) {
+          await recoverStep2RetryPageIfNeeded(step, error);
+          continue;
+        }
+
+        if (landingState === 'verification_page') {
+          return {
+            ready: true,
+            state: landingState,
+            url: landingUrl,
+          };
+        }
+
+        let result;
+        try {
+          result = await sendToContentScriptResilient('signup-page', {
+            type: 'ENSURE_SIGNUP_PASSWORD_PAGE_READY',
+            step,
+            source: 'background',
+            payload: {},
+          }, {
+            timeoutMs: 20000,
+            retryDelayMs: 700,
+            logMessage: `步骤 ${step}：认证页正在切换，等待密码页重新就绪...`,
+          });
+        } catch (error) {
+          await recoverStep2RetryPageIfNeeded(step, error);
+          continue;
+        }
+
+        if (result?.error) {
+          if (step === 2 && shouldRecoverStep2RetryPage(result.error)) {
+            await recoverStep2RetryPageIfNeeded(step, new Error(result.error));
+            continue;
+          }
+          throw new Error(result.error);
+        }
+
         return {
+          ...(result || {}),
           ready: true,
           state: landingState,
           url: landingUrl,
         };
       }
 
-      const result = await sendToContentScriptResilient('signup-page', {
-        type: 'ENSURE_SIGNUP_PASSWORD_PAGE_READY',
-        step,
-        source: 'background',
-        payload: {},
-      }, {
-        timeoutMs: 20000,
-        retryDelayMs: 700,
-        logMessage: `步骤 ${step}：认证页正在切换，等待密码页重新就绪...`,
-      });
+      throw new Error('步骤 2：认证重试页恢复后仍未能确认邮箱提交后的落地页面，请重试当前轮。');
+    }
 
-      if (result?.error) {
-        throw new Error(result.error);
-      }
-
-      return {
-        ...(result || {}),
-        ready: true,
-        state: landingState,
-        url: landingUrl,
-      };
+    function messageFromError(error) {
+      return String(error?.message || error || '未知错误');
     }
 
     async function ensureSignupPasswordPageReadyInTab(tabId, step = 2, options = {}) {

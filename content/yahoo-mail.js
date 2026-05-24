@@ -48,6 +48,18 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     });
     return true;
   }
+
+  if (message.type === 'YAHOO_LOGIN_WITH_CREDENTIALS') {
+    resetStopState();
+    handleYahooLoginWithCredentials(message.payload || {}).then(sendResponse).catch((err) => {
+      if (isStopError(err)) {
+        sendResponse({ stopped: true, error: err.message });
+        return;
+      }
+      sendResponse({ error: err.message });
+    });
+    return true;
+  }
 });
 
 // 规范化文本，压缩连续空白并去掉首尾空格。
@@ -128,6 +140,109 @@ function ensureYahooLoggedIn(actionLabel = 'Yahoo 邮箱操作') {
   }
 
   log(`Yahoo：登录态检测通过 url=${url} hasMessageList=${hasMessageList} hasMain=${hasMain}`, 'info');
+}
+
+function isYahooLoginPage(url = location.href) {
+  try {
+    const parsed = new URL(String(url || ''), location.origin);
+    return /(^|\.)login\.yahoo\.com$/i.test(parsed.hostname || '')
+      || /(^|\.)guce\.yahoo\.com$/i.test(parsed.hostname || '');
+  } catch {
+    return /login\.yahoo\.com|guce\.yahoo\.com/i.test(String(url || ''));
+  }
+}
+
+function findYahooLoginEmailInput() {
+  return Array.from(document.querySelectorAll([
+    'input#login-username',
+    'input[name="username"]',
+    'input[name="login"]',
+    'input[type="email"]',
+    'input[autocomplete="username"]',
+  ].join(','))).find((node) => node instanceof HTMLInputElement && isVisibleElement(node)) || null;
+}
+
+function findYahooLoginPasswordInput() {
+  return Array.from(document.querySelectorAll([
+    'input#login-passwd',
+    'input[name="password"]',
+    'input[type="password"]',
+    'input[autocomplete="current-password"]',
+  ].join(','))).find((node) => node instanceof HTMLInputElement && isVisibleElement(node)) || null;
+}
+
+function findYahooLoginSubmitButton() {
+  const selectors = [
+    'button#login-signin',
+    'input#login-signin',
+    'button[name="signin"]',
+    'input[name="signin"]',
+    'button[type="submit"]',
+    'input[type="submit"]',
+  ];
+  return Array.from(document.querySelectorAll(selectors.join(',')))
+    .find((node) => node instanceof HTMLElement && isVisibleElement(node) && !node.disabled) || null;
+}
+
+async function waitForYahooLoginPasswordInput(timeout = 15000) {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeout) {
+    throwIfStopped();
+    const input = findYahooLoginPasswordInput();
+    if (input) return input;
+    await sleep(250);
+  }
+  return findYahooLoginPasswordInput();
+}
+
+async function submitYahooLoginStep(label) {
+  const button = findYahooLoginSubmitButton();
+  if (button) {
+    await clickVisibleElementReliably(button, label);
+    return true;
+  }
+  const activeInput = document.activeElement;
+  if (activeInput instanceof HTMLElement) {
+    activeInput.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter' }));
+    activeInput.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter' }));
+    return true;
+  }
+  return false;
+}
+
+async function handleYahooLoginWithCredentials(payload = {}) {
+  if (!isYahooLoginPage()) {
+    return { ok: true, skipped: true, reason: 'not_yahoo_login_page', url: location.href };
+  }
+
+  const email = String(payload.email || '').trim();
+  const password = String(payload.password || '');
+  if (!email || !password) {
+    return { ok: true, skipped: true, reason: 'missing_credentials' };
+  }
+
+  let passwordInput = findYahooLoginPasswordInput();
+  if (!passwordInput) {
+    const emailInput = findYahooLoginEmailInput();
+    if (!emailInput) {
+      throw new Error('Yahoo 登录页未找到邮箱输入框。');
+    }
+    fillInput(emailInput, email);
+    log(`Yahoo：已填写登录邮箱 ${email}，准备进入密码页。`, 'info');
+    await sleep(180);
+    await submitYahooLoginStep('Yahoo 登录下一步按钮');
+    passwordInput = await waitForYahooLoginPasswordInput();
+  }
+
+  if (!passwordInput) {
+    throw new Error('Yahoo 登录页未进入密码输入步骤。');
+  }
+
+  fillInput(passwordInput, password);
+  log('Yahoo：已填写登录密码，准备提交。', 'info');
+  await sleep(180);
+  await submitYahooLoginStep('Yahoo 登录提交按钮');
+  return { ok: true, submitted: true };
 }
 
 // 判断指定地址是否属于 Yahoo 收件箱页面。
@@ -684,7 +799,8 @@ function evaluateYahooTopMessageFreshness(row, rowText, rowCode, rowTimestamp, p
   const freshnessSkewMs = Math.max(60000, Number(payload.yahooFreshnessSkewMs || 180000) || 180000);
   const topRowCodeFallbackMatched = Boolean(payload.yahooTopRowOnly && rowCode?.code);
 
-  const fingerprintChanged = Boolean(topMessageFingerprint)
+  const fingerprintChanged = Boolean(previousTopMessageFingerprint)
+    && Boolean(topMessageFingerprint)
     && topMessageFingerprint !== previousTopMessageFingerprint;
   const timestampNotOlderThanRequest = requestedAt > 0
     && rowTimestamp > 0
@@ -999,14 +1115,14 @@ async function handlePollEmail(step, payload) {
 
 // 给一次性邮箱设置区域打分，帮助定位正确的卡片容器。
 function scoreDisposableAliasSection(node) {
-  if (!(node instanceof HTMLElement) || !isVisibleElement(node)) return -Infinity;
+  if (!(node instanceof HTMLElement)) return -Infinity;
   const text = normalizeLowerText(node.innerText || node.textContent || '');
   if (!/一次性电子邮件地址|disposable email addresses|disposable email address|disposable address/.test(text)) {
     return -Infinity;
   }
 
   const rect = node.getBoundingClientRect();
-  if (rect.width < 260 || rect.height < 120) return -Infinity;
+  if (rect.width < 260 || rect.height < 80) return -Infinity;
 
   let score = 0;
   if (/protect your privacy|最多\s*3\s*个免费|during your free trial|protect your real email address|alias email addresses/.test(text)) score += 8;
@@ -1024,7 +1140,7 @@ function scoreDisposableAliasSection(node) {
 function findDisposableAliasSection() {
   const heading = Array.from(document.querySelectorAll('h1, h2, h3, h4, div, span')).find((node) => {
     const text = normalizeLowerText(node.innerText || node.textContent || '');
-    return isVisibleElement(node) && /一次性电子邮件地址|disposable email addresses|disposable email address|disposable address/.test(text);
+    return node instanceof HTMLElement && /一次性电子邮件地址|disposable email addresses|disposable email address|disposable address/.test(text);
   });
 
   const candidates = [];
@@ -1043,6 +1159,47 @@ function findDisposableAliasSection() {
     .map((node) => ({ node, score: scoreDisposableAliasSection(node) }))
     .filter((item) => Number.isFinite(item.score) && item.score > -Infinity)
     .sort((left, right) => right.score - left.score)[0]?.node || null;
+}
+
+async function focusDisposableAliasSection() {
+  for (let attempt = 1; attempt <= 4; attempt += 1) {
+    try {
+      window.scrollTo({ left: 0, behavior: 'instant' });
+      document.scrollingElement?.scrollTo?.({ left: 0, behavior: 'instant' });
+    } catch {
+      window.scrollTo(0, window.scrollY || 0);
+    }
+
+    const section = findDisposableAliasSection();
+    const heading = findYahooDisposableSectionHeading();
+    const target = heading || section;
+
+    if (target instanceof HTMLElement) {
+      try {
+        target.scrollIntoView?.({ block: 'center', inline: 'center' });
+      } catch {}
+      await sleep(500);
+      const refreshedSection = findDisposableAliasSection();
+      const addButton = findYahooDisposableAddButton();
+      if (addButton) {
+        log(`Yahoo：已定位 Disposable email addresses 区域并找到 Add 按钮（attempt=${attempt}）`, 'info');
+        return { section: refreshedSection || section, addButton };
+      }
+      log(`Yahoo：已滚动到 Disposable email addresses 区域，但暂未找到 Add 按钮（attempt=${attempt}）`, 'warn');
+    }
+
+    try {
+      window.scrollBy({ top: attempt % 2 ? 420 : -240, left: -1200, behavior: 'instant' });
+    } catch {
+      window.scrollBy(-1200, attempt % 2 ? 420 : -240);
+    }
+    await sleep(450);
+  }
+
+  return {
+    section: findDisposableAliasSection(),
+    addButton: findYahooDisposableAddButton(),
+  };
 }
 
 // 在祖先链里找最贴近的一次性邮箱卡片。
@@ -1193,6 +1350,58 @@ function dispatchClickSequence(target, x, y) {
     try { target.click(); } catch {}
   }
   return true;
+}
+
+function getViewportSafeClickPoint(node) {
+  if (!(node instanceof HTMLElement)) return null;
+  const rect = node.getBoundingClientRect();
+  const x = Math.round(Math.max(rect.left + 4, Math.min(rect.left + rect.width / 2, rect.right - 4)));
+  const y = Math.round(Math.max(rect.top + 4, Math.min(rect.top + rect.height / 2, rect.bottom - 4)));
+  if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) {
+    return null;
+  }
+  return { x, y, rect };
+}
+
+async function clickVisibleElementReliably(node, label = '按钮') {
+  if (!(node instanceof HTMLElement)) {
+    return false;
+  }
+
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      node.scrollIntoView?.({ block: 'center', inline: 'center' });
+    } catch {}
+    await sleep(250);
+
+    const point = getViewportSafeClickPoint(node);
+    if (!point) {
+      log(`Yahoo：${label} 第 ${attempt} 次点击前仍不在视口内`, 'warn');
+      continue;
+    }
+
+    const hit = document.elementFromPoint(point.x, point.y);
+    const hitTarget = hit?.closest?.('button, [role="button"], a, div, span') || hit;
+    const clickTarget = node.contains(hitTarget) || hitTarget?.contains?.(node)
+      ? hitTarget
+      : null;
+
+    if (!(clickTarget instanceof HTMLElement)) {
+      log(`Yahoo：${label} 第 ${attempt} 次命中点不是目标元素 hit=${hit?.tagName || 'none'} pos=${point.x},${point.y}`, 'warn');
+      continue;
+    }
+
+    dispatchHoverSequence(clickTarget, point.x, point.y);
+    await sleep(120);
+    dispatchClickSequence(clickTarget, point.x, point.y);
+    try {
+      if (typeof clickTarget.click === 'function') clickTarget.click();
+    } catch {}
+    log(`Yahoo：已可靠点击${label} target=${clickTarget.tagName || 'unknown'} pos=${point.x},${point.y} rect=${Math.round(point.rect.width)}x${Math.round(point.rect.height)}`, 'info');
+    return true;
+  }
+
+  return false;
 }
 
 // 从编辑面板文本里提取邮箱地址。
@@ -1774,7 +1983,7 @@ function findYahooAliasInput() {
 // 查找一次性邮箱设置区域的标题节点。
 function findYahooDisposableSectionHeading() {
   const candidates = Array.from(document.querySelectorAll('h1, h2, h3, h4, div, span')).filter((node) => {
-    if (!(node instanceof HTMLElement) || !isVisibleElement(node)) return false;
+    if (!(node instanceof HTMLElement)) return false;
     const text = normalizeLowerText(node.innerText || node.textContent || '');
     return /一次性电子邮件地址|disposable email addresses|disposable email address|disposable address/.test(text)
       && !/@yahoo\.com/.test(text);
@@ -1857,6 +2066,31 @@ function findYahooDisposableAddButton() {
   ]);
 }
 
+function getDisposableAliasUsageCount() {
+  const section = findDisposableAliasSection();
+  const text = normalizeLowerText([
+    section?.innerText || section?.textContent || '',
+    document.body?.innerText || document.body?.textContent || '',
+  ].join(' '));
+  const match = text.match(/disposable email addresses[^0-9]{0,40}(\d+)\s+of\s+(\d+)/i)
+    || text.match(/一次性电子邮件地址[^0-9]{0,40}(\d+)\s*(?:of|\/)\s*(\d+)/i);
+  if (!match) return null;
+  return {
+    used: Number(match[1]),
+    limit: Number(match[2]),
+  };
+}
+
+function inferYahooAliasFromExistingAliases(prefix = '', aliases = []) {
+  const normalizedPrefix = normalizeLowerText(prefix).replace(/[^a-z0-9._%+-]/g, '');
+  if (!normalizedPrefix) return '';
+  const sample = (aliases || []).find((email) => /@yahoo\.com$/i.test(email) && email.includes('-'));
+  if (!sample) return '';
+  const local = sample.split('@')[0] || '';
+  const base = local.slice(0, local.lastIndexOf('-'));
+  return base ? `${base}-${normalizedPrefix}@yahoo.com` : '';
+}
+
 // 创建 Yahoo 临时邮箱，并返回新生成的地址。
 async function handleCreateYahooTempAlias(payload) {
   log('Yahoo：已进入创建临时邮箱流程', 'info');
@@ -1865,16 +2099,13 @@ async function handleCreateYahooTempAlias(payload) {
   ensureYahooLoggedIn('创建 Yahoo 临时邮箱');
 
   await closeLimitDialogIfPresent();
-  const deletedAliases = await deleteAllOldAliases();
-  log(`Yahoo：删除旧一次性邮箱完成，已删除 ${deletedAliases.length} 个`, 'info');
-  await closeLimitDialogIfPresent();
+
+  await focusDisposableAliasSection();
 
   const remainingAliases = collectAliasItems().map(extractAliasEmailFromItem).filter(Boolean);
-  if (remainingAliases.length >= 3) {
-    throw new Error(`创建 Yahoo 临时邮箱失败：当前仍存在 ${remainingAliases.length} 个旧的一次性邮箱，已达到 Yahoo Disposable Address 上限：${remainingAliases.join('，')}。请先手动删除后重试。`);
-  }
+  const beforeUsage = getDisposableAliasUsageCount();
   if (remainingAliases.length > 0) {
-    log(`Yahoo：仍剩余 ${remainingAliases.length} 个旧一次性邮箱，未再强制删除，继续直接创建新邮箱`, 'warn');
+    log(`Yahoo：当前已有 ${remainingAliases.length} 个一次性邮箱，将保留现有邮箱并继续直接创建新邮箱`, 'info');
   }
 
   const prefix = normalizeLowerText(payload.prefix || '') || generateAliasPrefix(10);
@@ -1987,24 +2218,33 @@ async function handleCreateYahooTempAlias(payload) {
   await sleep(1000);
   await closeLimitDialogIfPresent();
 
-  let createdAlias = null;
-  for (let attempt = 0; attempt < 15 && !createdAlias; attempt += 1) {
-    if (attempt > 0) {
-      log(`Yahoo：等待新别名出现在页面中（${attempt}/15）...`, 'info');
-      await sleep(1200);
+  let afterUsage = null;
+  for (let attempt = 1; attempt <= 10; attempt += 1) {
+    afterUsage = getDisposableAliasUsageCount();
+    if (beforeUsage?.used >= 0 && afterUsage?.used > beforeUsage.used) {
+      break;
     }
-    const aliases = collectAliasItems();
-    createdAlias = aliases.map(extractAliasEmailFromItem).find((email) => email.includes(prefix));
+    if (attempt < 10) {
+      log(`Yahoo：等待一次性邮箱数量增加（${attempt}/10）...`, 'info');
+      await sleep(600);
+    }
   }
 
+  if (!(beforeUsage?.used >= 0 && afterUsage?.used > beforeUsage.used)) {
+    const beforeText = beforeUsage ? `${beforeUsage.used}/${beforeUsage.limit}` : 'unknown';
+    const afterText = afterUsage ? `${afterUsage.used}/${afterUsage.limit}` : 'unknown';
+    throw new Error(`创建 Yahoo 临时邮箱失败：保存后一次性邮箱数量未增加（before=${beforeText}, after=${afterText}）。`);
+  }
+
+  const createdAlias = inferYahooAliasFromExistingAliases(prefix, remainingAliases);
   if (!createdAlias) {
-    throw new Error('创建 Yahoo 临时邮箱失败：创建后未在页面中读取到新别名，请确认当前账号已开启 Disposable Address 功能。');
+    throw new Error(`创建 Yahoo 临时邮箱失败：一次性邮箱数量已从 ${beforeUsage.used} 增至 ${afterUsage.used}，但无法从现有别名推断完整邮箱地址。`);
   }
 
-  log(`Yahoo：成功创建新别名 ${createdAlias}`, 'info');
+  log(`Yahoo：一次性邮箱数量已从 ${beforeUsage.used} 增至 ${afterUsage.used}，按现有别名格式推断新别名 ${createdAlias}`, 'info');
   return {
     ok: true,
     email: createdAlias,
-    deletedAliases,
+    deletedAliases: [],
   };
 }

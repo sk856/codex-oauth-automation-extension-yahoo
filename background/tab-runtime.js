@@ -340,7 +340,6 @@
             files: inject,
           });
         } catch (err) {
-          await addLog(`步骤 ${message.step}：${mail.label} 消息 type=${message.type} 失败 error=${err?.message || err}`, 'warn');
           lastError = err;
           console.warn(LOG_PREFIX, `[ensureContentScriptReadyOnTab] inject attempt ${attempt} failed for ${source} tab=${tabId}: ${err?.message || err}`);
         }

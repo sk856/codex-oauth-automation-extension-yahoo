@@ -70,7 +70,7 @@ test('step 4 passes a fixed 10-minute lookback window to 2925 mailbox polling', 
   assert.equal(capturedOptions.resendIntervalMs, 0);
 });
 
-test('step 4 uses yahoo refresh-then-resend polling cycle', async () => {
+test('step 4 uses yahoo refresh-only top-message polling cycle', async () => {
   let capturedOptions = null;
   const realDateNow = Date.now;
   const realSetTimeout = global.setTimeout;
@@ -122,12 +122,12 @@ test('step 4 uses yahoo refresh-then-resend polling cycle', async () => {
   }
 
   assert.equal(capturedOptions.requestFreshCodeFirst, false);
-  assert.equal(capturedOptions.lastResendAt, 700000);
-  assert.equal(capturedOptions.intervalMs, 5000);
-  assert.equal(capturedOptions.maxAttempts, 4);
-  assert.equal(capturedOptions.maxResendRequests, 14);
+  assert.equal(capturedOptions.lastResendAt, 0);
+  assert.equal(capturedOptions.intervalMs, 15000);
+  assert.equal(capturedOptions.maxAttempts, 60);
+  assert.equal(capturedOptions.maxResendRequests, undefined);
   assert.equal(capturedOptions.keepRefreshingUntilCode, false);
-  assert.equal(capturedOptions.resendIntervalMs, 15000);
+  assert.equal(capturedOptions.resendIntervalMs, 60000);
 });
 
 test('step 4 does not request a fresh code first for Cloudflare temp mail', async () => {
